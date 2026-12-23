@@ -1,0 +1,4 @@
+#!/bin/sh
+# The only gate this repo has: nothing reaches origin without the full check.
+# Skip once with: git push --no-verify
+exec pnpm check

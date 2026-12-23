@@ -1,0 +1,1 @@
+{ "name": "@command-center/runtime", "version": "0.1.0", "private": true, "type": "module", "dependencies": { "@command-center/contracts": "workspace:*", "@command-center/core": "workspace:*", "@command-center/infra": "workspace:*" } }

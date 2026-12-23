@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>NSCalendarsFullAccessUsageDescription</key><string>Command Center pokazuje Twoje wydarzenia w planie i dodaje bloki, które sam wyślesz do kalendarza.</string>
+<key>NSMicrophoneUsageDescription</key><string>Command Center nagrywa głos tylko po kliknięciu „Dyktuj” i spisuje go na tym Macu.</string>
+</dict></plist>

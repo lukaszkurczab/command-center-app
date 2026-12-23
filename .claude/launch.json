@@ -1,0 +1,17 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "ui-mock",
+      "runtimeExecutable": "pnpm",
+      "runtimeArgs": ["--dir", "apps/desktop", "exec", "vite", "--config", "layout-audit/vite.config.ts"],
+      "port": 5190
+    },
+    {
+      "name": "ui-demo",
+      "runtimeExecutable": "pnpm",
+      "runtimeArgs": ["--dir", "apps/desktop", "exec", "vite", "--config", "layout-audit/vite.config.ts", "--mode", "demo", "--port", "5191"],
+      "port": 5191
+    }
+  ]
+}

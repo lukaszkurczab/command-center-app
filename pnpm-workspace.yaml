@@ -1,0 +1,8 @@
+packages:
+  - apps/*
+  - packages/*
+allowBuilds:
+  esbuild: false # the platform binary comes from an optional dependency; no install script needed
+# ADR-016: the app drives the owner's own installed Claude Code, never a copy shipped with the SDK.
+ignoredOptionalDependencies:
+  - "@anthropic-ai/claude-agent-sdk-*"

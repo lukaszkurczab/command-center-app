@@ -1,0 +1,187 @@
+{
+  "version": {
+    "status": 200,
+    "body": {
+      "version": "0.40.23"
+    }
+  },
+  "tags": {
+    "status": 200,
+    "body": {
+      "models": [
+        {
+          "name": "qwen3.5:9b",
+          "model": "qwen3.5:9b",
+          "modified_at": "2026-12-16T14:31:59.903286542+01:00",
+          "size": 7639229431,
+          "digest": "d63f830f28d515fefea546f213fca7a75e9dd5176ef51a6deabc952d1c99a911",
+          "details": {
+            "parent_model": "",
+            "format": "safetensors",
+            "family": "",
+            "families": null,
+            "parameter_size": "",
+            "quantization_level": "",
+            "runner": "mlx"
+          },
+          "capabilities": [
+            "completion",
+            "vision",
+            "tools",
+            "thinking"
+          ]
+        }
+      ]
+    }
+  },
+  "show": {
+    "status": 200,
+    "body": {
+      "details": {
+        "parent_model": "",
+        "format": "safetensors",
+        "family": "qwen3_5",
+        "families": null,
+        "parameter_size": "9.7B",
+        "quantization_level": "nvfp4",
+        "runner": "mlx"
+      },
+      "capabilities": [
+        "completion",
+        "vision",
+        "tools",
+        "thinking"
+      ],
+      "model_info": {
+        "general.architecture": "qwen3_5",
+        "general.parameter_count": 9652759424,
+        "qwen3_5.block_count": 32,
+        "qwen3_5.context_length": 262144,
+        "qwen3_5.embedding_length": 4096
+      }
+    }
+  },
+  "showMissing": {
+    "status": 404,
+    "body": {
+      "error": "model 'nope:1b' not found"
+    }
+  },
+  "chatMissing": {
+    "status": 404,
+    "body": {
+      "error": "model 'nope:1b' not found"
+    }
+  },
+  "chatInvalidRequest": {
+    "status": 400,
+    "body": {
+      "error": "json: cannot unmarshal string into Go struct field .ChatRequest.messages of type []api.Message"
+    }
+  },
+  "summarize_context": {
+    "status": 200,
+    "body": {
+      "model": "qwen3.5:9b",
+      "created_at": "2026-12-17T17:44:21.310576Z",
+      "message": {
+        "role": "assistant",
+        "content": "{\n  \"summary\": \"The npm ci process failed due to a Node.js engine version mismatch. The project requires Node.js >=22.12, but the current environment is running version 20.9.0.\",\n  \"key_facts\": [\n    \"Error Code: Process exited with code 1\",\n    \"Required Node Version: >=22.12\",\n    \"Found Node Version: 20.9.0\",\n    \"Vulnerability Warning: package 'left-grid@2.1.0' has a known vulnerability GHSA-7x2p-11qq (high), fixed in 2.1.4\"\n  ],\n  \"files\": []\n}"
+      },
+      "done": true,
+      "done_reason": "stop",
+      "total_duration": 36318537125,
+      "load_duration": 6222872000,
+      "prompt_eval_count": 2052,
+      "prompt_eval_cached_count": 0,
+      "prompt_eval_duration": 19171452208,
+      "eval_count": 155,
+      "eval_duration": 10913810125
+    }
+  },
+  "classify": {
+    "status": 200,
+    "body": {
+      "model": "qwen3.5:9b",
+      "created_at": "2026-12-17T17:44:27.372701Z",
+      "message": {
+        "role": "assistant",
+        "content": "{\n  \"kind\": \"extraction\",\n  \"complexity\": \"low\",\n  \"needs_claude\": false,\n  \"reason\": \"Task requires extracting structured data from the provided text without accessing any repository. \"\n}"
+      },
+      "done": true,
+      "done_reason": "stop",
+      "total_duration": 6006101667,
+      "load_duration": 6150583,
+      "prompt_eval_count": 221,
+      "prompt_eval_cached_count": 0,
+      "prompt_eval_duration": 2220403459,
+      "eval_count": 52,
+      "eval_duration": 3777023250
+    }
+  },
+  "summarize_run": {
+    "status": 200,
+    "body": {
+      "model": "qwen3.5:9b",
+      "created_at": "2026-12-17T17:44:38.457165Z",
+      "message": {
+        "role": "assistant",
+        "content": "{\n  \"outcome\": \"partial\",\n  \"changes\": [\n    {\n      \"file\": \"src/export/csv.ts\",\n      \"what\": \"New CSV writer implementation added\"\n    },\n    {\n      \"file\": \"src/export/index.ts\",\n      \"what\": \"CSV format registration added\"\n    }\n  ],\n  \"open_issues\": [\n    \"Test failures: 'csv escapes quotes' and 'csv handles unicode' are failing.\"\n  ]\n}"
+      },
+      "done": true,
+      "done_reason": "stop",
+      "total_duration": 11078903750,
+      "load_duration": 11693208,
+      "prompt_eval_count": 327,
+      "prompt_eval_cached_count": 3,
+      "prompt_eval_duration": 3422393292,
+      "eval_count": 107,
+      "eval_duration": 7641398959
+    }
+  },
+  "cutOff": {
+    "status": 200,
+    "body": {
+      "model": "qwen3.5:9b",
+      "created_at": "2026-12-17T17:44:40.089671Z",
+      "message": {
+        "role": "assistant",
+        "content": "{\n  \"outcome\": \"partial\",\n  \"changes\": [\n    {"
+      },
+      "done": true,
+      "done_reason": "length",
+      "total_duration": 1623181583,
+      "load_duration": 18702000,
+      "prompt_eval_count": 327,
+      "prompt_eval_cached_count": 322,
+      "prompt_eval_duration": 147379249,
+      "eval_count": 20,
+      "eval_duration": 1454089208
+    }
+  },
+  "ps": {
+    "status": 200,
+    "body": {
+      "models": [
+        {
+          "name": "qwen3.5:9b",
+          "model": "qwen3.5:9b",
+          "size": 8220156744,
+          "digest": "d63f830f28d515fefea546f213fca7a75e9dd5176ef51a6deabc952d1c99a911",
+          "details": {
+            "parent_model": "",
+            "format": "safetensors",
+            "family": "",
+            "families": null,
+            "parameter_size": "",
+            "quantization_level": ""
+          },
+          "expires_at": "2026-12-17T18:49:40.090064+01:00",
+          "size_vram": 8220156744,
+          "context_length": 16384,
+          "runner": "mlx"
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,40 @@
+{
+  "name": "command-center",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.24.0",
+  "engines": { "node": ">=24.21 <25" },
+  "scripts": {
+    "check": "pnpm typecheck && pnpm lint:deps && pnpm test && pnpm test:host",
+    "typecheck": "tsc -p tsconfig.json && tsc -p apps/desktop/tsconfig.json",
+    "lint:deps": "depcruise --config .dependency-cruiser.cjs packages apps/runtime/src apps/desktop/src",
+    "test": "node --test 'packages/*/test/**/*.test.ts' 'apps/desktop/test/**/*.test.ts' 'tests/contracts/**/*.test.ts' 'tests/integration/**/*.test.ts'",
+    "test:live": "node --test --test-concurrency=1 'tests/live/**/*.test.ts'",
+    "record:ollama": "node tests/contracts/record-ollama.ts",
+    "test:host": "node scripts/cargo.ts test --manifest-path apps/desktop/src-tauri/Cargo.toml",
+    "audit:layout": "node scripts/layout-audit.ts",
+    "check:vaults": "node scripts/vault-check.ts",
+    "demo": "pnpm --dir apps/desktop exec vite --config layout-audit/vite.config.ts --mode demo --open",
+    "demo:shots": "node scripts/layout-audit.ts --shots",
+    "learning:install": "node scripts/learning-install.ts",
+    "test:e2e": "node --test --test-concurrency=1 'tests/e2e/**/*.test.ts'",
+    "build:runtime": "node scripts/build-runtime.ts",
+    "build:app": "pnpm build:runtime && node scripts/tauri.ts build --bundles app",
+    "install:app": "pnpm build:app && node scripts/install-app.ts",
+    "rollback:app": "node scripts/install-app.ts --rollback",
+    "prepare": "git config core.hooksPath .githooks",
+    "dev": "pnpm build:runtime && node scripts/tauri.ts dev"
+  },
+  "devDependencies": {
+    "@command-center/contracts": "workspace:*",
+    "@command-center/core": "workspace:*",
+    "@command-center/infra": "workspace:*",
+    "@types/node": "24.19.5",
+    "dependency-cruiser": "18.9.1",
+    "esbuild": "0.28.2",
+    "playwright-core": "1.65.2",
+    "postject": "1.0.0-alpha.6",
+    "typescript": "~5.9.0"
+  }
+}
