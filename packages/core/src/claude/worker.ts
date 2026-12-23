@@ -47,7 +47,7 @@ export class RunWorker {
   readonly #auto: () => boolean;
   readonly #prepare: (prompt: string, workspace: Workspace | null, ask: AskHaiku) => Promise<TaskBrief | null>;
   readonly #choosePlugins: (text: string, workspace: Workspace | null, ask: AskHaiku) => Promise<{ plugins: string[]; problems: string[] }>;
-  readonly #guidance: (project: string | null) => string;
+  readonly #guidance: (id: string) => string;
   readonly #onTurnEnd: (id: string) => Promise<void>;
   readonly #policy: Policy;
   readonly #readFollowUp: ReadFollowUp;
@@ -73,7 +73,7 @@ export class RunWorker {
     auto?: () => boolean;
     prepare?: (prompt: string, workspace: Workspace | null, ask: AskHaiku) => Promise<TaskBrief | null>;
     choosePlugins?: (text: string, workspace: Workspace | null, ask: AskHaiku) => Promise<{ plugins: string[]; problems: string[] }>;
-    guidance?: (project: string | null) => string;
+    guidance?: (id: string) => string;
     /** Awaited before the next run is taken, so that it starts from what this one left. */
     onTurnEnd?: (id: string) => Promise<void>;
     policy: Policy;
@@ -368,7 +368,7 @@ export class RunWorker {
       claudePath, cwd: worktree, model: run.model, prompt, resume: run.externalSessionId,
       auto: this.#auto(),
       policy,
-      guidance: this.#guidance(workspace?.project ?? null),
+      guidance: this.#guidance(run.id),
       plugins: this.#pluginPaths(given),
       connectors,
       onShot: (shot) => this.#onShot(run.id, shot),
@@ -448,6 +448,8 @@ export class RunWorker {
       } else if (result.authFailed) {
         this.#onPreflight({ ok: false, reason: "not_signed_in", message: short(result.text, 500) });
         this.#runs.fail(id, "AUTHENTICATION_REQUIRED", short(result.text, 500));
+      } else if (result.maxTurns && !current.stop && this.#runs.continueTurn(id)) {
+        // back in the queue
       } else if (result.maxTurns) {
         this.#runs.fail(id, "MAX_TURNS", "Claude Code stopped at its turn limit");
       } else {

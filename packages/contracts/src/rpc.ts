@@ -64,7 +64,9 @@ export const rpcMethods = {
   "automations.schedule": { params: z.strictObject({ id: z.string().regex(/^[a-z0-9][a-z0-9-]{0,80}$/), schedule: scheduleSchema }), result: none },
   "notes.agenda": { params: none, result: agendaSchema },
   "notes.vaults": { params: none, result: z.array(z.string()) },
-  "notes.search": { params: z.strictObject({ query: z.string().max(200), vault: z.string().max(200).optional(), limit: z.number().int().min(1).max(500).optional() }), result: z.array(noteRefSchema) },
+  /** `meaning`: a question no note holds word for word is also ranked by the local embedding model. */
+  "notes.search": { params: z.strictObject({ query: z.string().max(200), vault: z.string().max(200).optional(), limit: z.number().int().min(1).max(500).optional(), meaning: z.boolean().optional() }), result: z.array(noteRefSchema) },
+  "notes.meaning": { params: none, result: z.object({ indexed: z.number().int(), total: z.number().int(), state: z.enum(["idle", "working", "off"]) }) },
   /** `path` is relative to the vaults folder; anything that leads outside it is refused. */
   "notes.read": { params: z.strictObject({ path }), result: noteSchema },
   /** Opens an existing note in Obsidian. */
@@ -153,6 +155,8 @@ export const rpcMethods = {
   "runs.check": { params: z.strictObject({ id }), result: none },
   /** Commits what the run changed in the vault, those files only. */
   "runs.commitVault": { params: z.strictObject({ id }), result: none },
+  /** The task under way goes on to its end; no other starts after it. */
+  "runs.endSeries": { params: z.strictObject({ id }), result: runSummarySchema },
   "runs.interrupt": { params: z.strictObject({ id }), result: runSummarySchema },
   "runs.cancel": { params: z.strictObject({ id }), result: runSummarySchema },
   "runs.diff": { params: z.strictObject({ id }), result: diffSchema },

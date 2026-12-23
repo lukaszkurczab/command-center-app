@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "nod
 import { join } from "node:path";
 import { test } from "node:test";
 import { KnowledgeReader, openTasks } from "../src/projects/knowledge.ts";
+import { NoteVectors } from "../src/projects/vectors.ts";
 import { tempDir } from "./helpers.ts";
 
 test("only open tasks are listed, and a date is a deadline only when the line says so", () => {
@@ -42,6 +43,48 @@ test("a question asked in a sentence finds the note by its closest section when 
   assert.deepEqual((await reader.search("Gdzie są moje dokumenty?", "A")).map((n) => n.title), []); // stays inside the vault asked for
   assert.deepEqual((await reader.search("Gdzie są moje dokumenty?")).map((n) => n.title), ["Inne"]); // an ending does not hide the word
   assert.deepEqual(await reader.search("zzzqqq xyzxyz"), []); // nothing close is still nothing
+});
+
+test("a question in other words than the note finds it by meaning, only when asked to and only while the model answers", async (t) => {
+  const root = tempDir(t), vaults = join(root, "vaults"), file = join(root, "data", "vectors.sqlite");
+  mkdirSync(join(vaults, "A"), { recursive: true });
+  mkdirSync(join(vaults, "B"));
+  writeFileSync(join(vaults, "A", "Aplikacja żywieniowa.md"), "---\nupdated: x\n---\nWstęp do projektu, kilka zdań.\n\n## Zakres\nLicznik kalorii i posiłków na cały tydzień.");
+  writeFileSync(join(vaults, "A", "Ogród.md"), "Pomidory sadzimy w maju, a grządki podlewamy wieczorem.");
+  writeFileSync(join(vaults, "B", "Przepisy.md"), "Lista posiłków na święta i zakupy do nich.");
+  // A stand-in for the model: texts about food point one way, texts about the garden another.
+  let calls = 0, down = false;
+  const embed = async (texts: string[]) => {
+    calls++;
+    if (down) throw new Error("no model");
+    return texts.map((text) => [/jedzeni|posiłk|kalori/i.test(text) ? 1 : 0, /pomidor|grządk/i.test(text) ? 1 : 0, 0.1]);
+  };
+  const reader = new KnowledgeReader({ vaults, vectors: new NoteVectors(file, embed) });
+  const titles = async (question: string, vault?: string, meaning = true) => (await reader.search(question, vault, 5, meaning)).map((n) => n.title);
+  const indexed = async (r: KnowledgeReader) => { while ((await r.meaning()).state === "working") await new Promise((done) => setTimeout(done, 5)); return (await r.meaning()).indexed; };
+
+  assert.deepEqual(await titles("apka o jedzeniu", undefined, false), []); // by words alone nothing, and no model is called
+  assert.equal(calls, 0);
+  assert.deepEqual(await titles("apka o jedzeniu"), []); // the first question only starts the index
+  assert.equal(await indexed(reader), 3);
+  const found = await reader.search("apka o jedzeniu", undefined, 5, true);
+  assert.deepEqual(found.map((n) => n.title), ["Aplikacja żywieniowa", "Przepisy", "Ogród"]);
+  assert.match(found[0]!.snippet, /^Zakres Licznik kalorii/); // shown from the section that means it
+  assert.deepEqual(await titles("apka o jedzeniu", "B"), ["Przepisy"]); // stays inside the vault asked for
+  assert.deepEqual((await titles("Co sadzimy w maju i gdzie jest jedzenie?"))[0], "Ogród"); // words and meaning agree: first
+
+  // A changed note is embedded again; the rest comes from the file, also for a new reader.
+  writeFileSync(join(vaults, "A", "Ogród.md"), "Posiłki z własnych pomidorów.");
+  const before = calls;
+  const again = new KnowledgeReader({ vaults, vectors: new NoteVectors(file, embed) });
+  await again.search("apka o jedzeniu", undefined, 5, true);
+  assert.equal(await indexed(again), 3);
+  assert.equal(calls, before + 2); // the question and the one changed note
+
+  down = true;
+  assert.deepEqual(await titles("Gdzie są pomidory?"), ["Ogród"]); // the model is gone: words alone still answer
+  assert.equal((await reader.meaning()).state, "off");
+  assert.equal((await new KnowledgeReader({ vaults }).meaning()).state, "off"); // no vectors at all
 });
 
 test("notes are saved only over what was read, deleted into the trash and never written outside", async (t) => {

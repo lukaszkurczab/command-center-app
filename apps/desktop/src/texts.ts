@@ -1,5 +1,5 @@
 import type {
-  Approval, Backup, ClaudeModel, ClaudeProviderStatus, HelperTask, HostState, JobFailureCode, JobStatus, Review, RoutingDecision, RunFailureCode, RunStatus, RuntimeStatus,
+  Approval, Backup, ClaudeModel, ClaudeProviderStatus, HelperTask, HostState, JobFailureCode, JobStatus, Review, RoutingDecision, RunFailureCode, RunStatus, RuntimeStatus, Series,
   WorkProvider,
 } from "@command-center/contracts";
 import { ApiError } from "./api.ts";
@@ -134,6 +134,7 @@ export const complexityText = { low: "niska", medium: "średnia", high: "wysoka"
 
 /** A run that waits before its first turn is stored as interrupted. */
 type Shown = { status: RunStatus; plan: { ask?: unknown; review?: Review | undefined } | null };
+export const seriesLabel = ({ left, done }: Series) => `Zadanie ${done + 1} z ${done + 1 + left}`;
 export const runLabel = ({ status, plan }: Shown) =>
   status === "interrupted" && plan?.ask ? "Czeka na Ciebie" : status === "completed" && plan?.review ? reviewText[plan.review.state] : runStatusText[status];
 /** Finished is not done: the check of the result has the last word (ADR-084). */
@@ -159,7 +160,7 @@ export const runFailureText: Record<RunFailureCode, string> = {
   PROVIDER_UNAVAILABLE: "Nie znalazłem działającego Claude Code. Sprawdź ścieżkę w ustawieniach.",
   WORKTREE_FAILED: "Nie udało się przygotować kopii plików do pracy (git worktree).",
   EXECUTION_FAILED: "Claude Code zakończył pracę błędem.",
-  MAX_TURNS: "Claude doszedł do limitu kroków w jednej turze. Możesz kontynuować.",
+  MAX_TURNS: "Claude kilka razy z rzędu doszedł do limitu kroków w jednej turze. Sprawdź, czy idzie w dobrą stronę, i każ mu kontynuować.",
   INTERRUPTED: "Aplikacja zamknęła się nagle trzy razy podczas tej pracy.",
 };
 export const modelText: Record<ClaudeModel, { name: string; hint: string }> = {

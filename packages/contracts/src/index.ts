@@ -5,6 +5,7 @@ export * from "./errors.ts";
 export * from "./knowledge.ts";
 export * from "./events.ts";
 export * from "./flows.ts";
+export { seriesGuidance } from "./guidance.ts";
 export * from "./helper.ts";
 export * from "./models.ts";
 export * from "./projects.ts";

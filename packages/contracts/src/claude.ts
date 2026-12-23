@@ -36,6 +36,9 @@ export const planStepSchema = z.object({ title: z.string().max(300), status: z.e
 export const offeredTaskSchema = z.object({ id: z.string().max(100), title: z.string().max(200), status: z.string().max(60) });
 export type OfferedTask = z.infer<typeof offeredTaskSchema>;
 /** How a task was prepared and how far it is (ADR-042). The agent reports the steps. */
+/** Tasks of the plan done one after another without a click: how many are still to start, and how many are behind (ADR-094). */
+export const seriesSchema = z.object({ left: z.number().int().min(0).max(20), done: z.number().int().min(0).max(20) });
+export type Series = z.infer<typeof seriesSchema>;
 export const runPlanSchema = z.object({
   summary: z.string().max(1_000), steps: z.array(planStepSchema).max(20), plugins: z.array(z.string().max(200)).max(100),
   /** The plan's id of the task this run does, whatever its title says. */
@@ -57,6 +60,11 @@ export const runPlanSchema = z.object({
   guess: z.object({ kind: z.enum(["task", "choose"]), accepted: z.boolean() }).optional(),
   /** The owner's answer settles what the task is, so its plugins are chosen after it. */
   pluginsDue: z.boolean().optional(),
+  series: seriesSchema.optional(),
+  /** Only the series is known yet; the order still has to be prepared. */
+  prepareDue: z.boolean().optional(),
+  /** How many times in a row the app let the run go on after the step limit of one turn. */
+  continued: z.number().int().positive().optional(),
 });
 export type PlanStep = z.infer<typeof planStepSchema>;
 export type RunPlan = z.infer<typeof runPlanSchema>;
@@ -78,11 +86,11 @@ export interface TaskBrief {
   problems: string[];
 }
 
-/** The two lines the agent ends with (see the guidance it is given): the commit subject and what it could not check. */
-export function reportOf(messages: readonly { kind: string; text: string }[]): { commit: string | null; unchecked: string | null } {
+/** The lines the agent ends with (see the guidance it is given): the commit subject, what it could not check, and in a series how the task stands. */
+export function reportOf(messages: readonly { kind: string; text: string }[]): { commit: string | null; unchecked: string | null; state: string | null } {
   const last = messages.findLast((m) => m.kind === "assistant")?.text.replace(/\*\*|`/g, "") ?? "";
   const line = (label: string) => new RegExp(`^\\s*${label}:\\s*(.+)$`, "m").exec(last)?.[1]?.trim() || null;
-  return { commit: line("Commit")?.slice(0, 100) ?? null, unchecked: line("Niesprawdzone") };
+  return { commit: line("Commit")?.slice(0, 100) ?? null, unchecked: line("Niesprawdzone"), state: line("Stan") };
 }
 
 export const runSummarySchema = z.object({
@@ -179,6 +187,7 @@ export const submitRunSchema = z.strictObject({
   model: claudeModelSchema.optional(),
   plan: runPlanSchema.extend({ title: z.string().max(120) }).optional(),
   careful: z.boolean().optional(),
+  series: seriesSchema.optional(),
 });
 export type SubmitRun = z.input<typeof submitRunSchema>;
 

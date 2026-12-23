@@ -638,3 +638,86 @@ test("a click merges only after the tests pass, and the owner can still merge an
   assert.equal(existsSync(join(r.repositoryPath, "created.txt")), false);
   assert.equal((await r.call("runs.integrate", { id: run.id, skipChecks: true })).merged, true);
 });
+
+test("a turn that ran out of steps goes on by itself, three times in a row at most (ADR-094)", async (t) => {
+  const r = await setup(t);
+  const done = await r.status((await r.submit("long 3")).id, "completed");
+  assert.deepEqual([done.turns, r.opens().length], [1, 4]);
+  assert.match(r.opens()[1].prompt, /Continue where you stopped/);
+  assert.equal(r.opens()[1].resume !== null, true);
+  const failed = await r.status((await r.submit("long 9")).id, "failed");
+  assert.equal(failed.failureCode, "MAX_TURNS");
+  assert.equal(r.opens().length, 8);
+});
+
+async function planned(t: TestContext) {
+  const directory = dataDir(t);
+  const code = join(directory, "code");
+  const vaults = join(directory, "vaults");
+  const cards = join(vaults, "Demo", "docs", "task-details");
+  mkdirSync(join(code, "demo"), { recursive: true });
+  mkdirSync(cards, { recursive: true });
+  writeFileSync(join(vaults, "Demo", "Start.md"), "# Demo\n");
+  for (const id of ["UI-1", "UI-2", "UI-3"]) writeFileSync(join(cards, `${id}.md`), `---\nstatus: gotowe do startu\n---\n\n# ${id} — Task\n`);
+  git(vaults, "init", "-q"); git(vaults, "add", "."); git(vaults, "commit", "-q", "-m", "vault");
+  const app = makeRepository(join(code, "demo"), "app");
+  const notifications = join(directory, "notifications.log");
+  const r = await setup(t, { COMMAND_CENTER_PROJECTS: code, COMMAND_CENTER_VAULTS: vaults, COMMAND_CENTER_TEST_NOTIFY_LOG: notifications }, directory);
+  await r.call("settings.update", { autoMerge: true });
+  const connected = await r.call("repositories.connect", { path: app });
+  const series = (prompt: string, left: number) => r.call("runs.submit", { repositoryId: connected.id, project: "Demo", prompt, series: { left, done: 0 } });
+  const news = () => (existsSync(notifications) ? readFileSync(notifications, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l).title) : []);
+  const noted = (id: string, text: RegExp) => until(`the note ${text}`, async () => {
+    const run = await r.call("runs.get", { id });
+    return run.messages.some((m: any) => m.kind === "system" && text.test(m.text)) && run;
+  }, 20_000);
+  const runs = async () => (await r.call("runs.list")).toReversed();
+  return { ...r, app, series, news, noted, runs };
+}
+
+test("a series takes one task of the plan after another, each merged before the next (ADR-094)", async (t) => {
+  const r = await planned(t);
+  const first = await r.series("Następne zadanie z planu", 1);
+  await r.noted(first.id, /Seria idzie dalej: zadanie 2 z 2/);
+  const second = (await r.runs())[1];
+  await r.noted(second.id, /Seria skończona, zadań: 2/);
+  const runs = await r.runs();
+  assert.deepEqual(runs.map((run: any) => [run.plan.task, run.plan.delivery, run.plan.series]), [["UI-1", "merged", undefined], ["UI-2", "merged", undefined]]);
+  assert.deepEqual([existsSync(join(r.app, "UI-1.txt")), existsSync(join(r.app, "UI-2.txt"))], [true, true]);
+  assert.deepEqual(r.news(), ["Praca zakończona"], "one notification, at the end");
+});
+
+test("a series ends when the plan has no free task left", async (t) => {
+  const r = await planned(t);
+  await r.series("Następne zadanie z planu", 9);
+  const last = await until("the third task", async () => (await r.runs())[2]);
+  await r.noted(last.id, /Seria skończona, zadań: 3\. W planie nie ma więcej wolnych zadań/);
+  assert.equal((await r.runs()).length, 3);
+});
+
+test("a series waits for the owner's decision and goes on after the answer", async (t) => {
+  const r = await planned(t);
+  const run = await r.series("decyzja o wariancie", 1);
+  const waiting = await r.noted(run.id, /Seria stoi: decyzja — który wariant/);
+  assert.deepEqual(waiting.plan.series, { left: 1, done: 0 });
+  assert.deepEqual([(await r.runs()).length, r.news()], [1, ["Praca wymaga Twojej uwagi"]]);
+  await r.call("runs.resume", { id: run.id, prompt: "wariant pierwszy" });
+  await r.noted(run.id, /Seria idzie dalej/);
+  await r.noted((await r.runs())[1].id, /Seria skończona, zadań: 2/);
+});
+
+test("a series stops at failed tests, a missing status line, and when the owner ends it", async (t) => {
+  const r = await planned(t);
+  const silent = await r.series("milczy", 1);
+  await r.noted(silent.id, /Seria stoi: Claude nie napisał/);
+  assert.equal((await r.call("runs.endSeries", { id: silent.id })).plan.series, undefined);
+  await r.call("runs.resume", { id: silent.id, prompt: "dokończ" });
+  await r.status(silent.id, "completed");
+
+  writeFileSync(join(r.app, "package.json"), JSON.stringify({ scripts: { test: "false" } }));
+  git(r.app, "add", "."); git(r.app, "commit", "-q", "-m", "tests");
+  const red = await r.series("Następne zadanie z planu", 1);
+  await r.noted(red.id, /Seria stoi: zmiany nie trafiły/);
+  assert.equal((await r.runs()).length, 2);
+  assert.equal(existsSync(join(r.app, "UI-1.txt")), false);
+});

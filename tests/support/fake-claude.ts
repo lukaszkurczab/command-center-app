@@ -28,6 +28,8 @@ export function createFakeClaude(): ClaudeProvider {
     }
     return { events: events(), async interrupt() {}, close() {} };
   };
+  /** Turns still to end at the step limit, for an order "long <times>". */
+  let long = 0;
   let cost = 0;
   let reads = 0;
   return {
@@ -81,6 +83,12 @@ export function createFakeClaude(): ClaudeProvider {
             return;
           }
         }
+        if (word === "long") long = Number(request.prompt.split(/\s+/)[1]);
+        if (long > 0) {
+          long -= 1;
+          yield { type: "result", ok: false, interrupted: false, authFailed: false, maxTurns: true, text: "", usage, totalCostMicros: cost, durationMs: 1 };
+          return;
+        }
         if (word === "edit") {
           writeFileSync(join(request.cwd, "created.txt"), "made by claude\n");
           writeFileSync(join(request.cwd, "README.md"), "# changed\n");
@@ -123,7 +131,11 @@ export function createFakeClaude(): ClaudeProvider {
         }
         const open = /nie robi inna praca: ([^\s,.]+)/.exec(request.prompt)?.[1];
         if (open) yield { type: "assistant_text", text: `**Zadanie: ${open}**\nPierwsze w planie.` };
-        yield { type: "assistant_text", text: `Done: ${word}` };
+        // In a series every picked task changes a file and says how it stands; "decyzja" waits for the owner once.
+        if (request.guidance.includes("Stan: gotowe")) {
+          for (const folder of open ? readdirSync(request.cwd) : []) writeFileSync(join(request.cwd, folder, `${open}.txt`), "made by claude\n");
+          yield { type: "assistant_text", text: `Done: ${word}\n\n${word === "decyzja" ? "Stan: decyzja — który wariant" : word === "milczy" ? "" : "Stan: gotowe"}` };
+        } else yield { type: "assistant_text", text: `Done: ${word}` };
         yield finish();
       }
       return {

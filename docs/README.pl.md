@@ -10,7 +10,7 @@ Architektura i decyzje (ADR) są w prywatnym sejfie Obsidian autora, poza tym re
 - Node w wersji z `.nvmrc`, z nvm lub nodejs.org. Wersja z Homebrew się nie nadaje, bo zależy od bibliotek z `/opt/homebrew`
 - pnpm 11, Rust (rustup)
 
-Do zadań pomocniczych potrzebna jest działająca Ollama z modelem `qwen3.5:9b`. Bez niej aplikacja działa, a zadania czekają. Aplikacja nigdy nie pobiera modeli.
+Do zadań pomocniczych potrzebna jest działająca Ollama z modelem `qwen3.5:9b`. Bez niej aplikacja działa, a zadania czekają. Szukanie notatek po znaczeniu pytania używa modelu `bge-m3` (`ollama pull bge-m3`); bez niego notatki są szukane samymi słowami. Aplikacja nigdy nie pobiera modeli.
 
 Pozostałe zależności instalują się lokalnie w projekcie: `pnpm install`.
 

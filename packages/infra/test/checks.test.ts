@@ -17,8 +17,8 @@ test("only a check or test script is run, with the repository's package manager"
 
 test("the commit subject and what was not checked come from the agent's last answer", () => {
   const messages = [{ kind: "assistant", text: "Commit: old" }, { kind: "assistant", text: "Gotowe.\n\n**Commit:** Fix one value per dimension\nNiesprawdzone: symulator" }];
-  assert.deepEqual(reportOf(messages), { commit: "Fix one value per dimension", unchecked: "symulator" });
-  assert.deepEqual(reportOf([]), { commit: null, unchecked: null });
+  assert.deepEqual(reportOf(messages), { commit: "Fix one value per dimension", unchecked: "symulator", state: null });
+  assert.deepEqual(reportOf([]), { commit: null, unchecked: null, state: null });
 });
 
 test("tapping by text picks the smallest element with that label, an exact one first", () => {

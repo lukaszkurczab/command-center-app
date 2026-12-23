@@ -92,12 +92,18 @@ export function KnowledgeView({ visible, pick }: { visible: boolean; pick: { pat
   const [version, setVersion] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [more, setMore] = useState(false);
+  const [meaning, setMeaning] = useState("");
   useEffect(() => setMore(false), [query, vault]);
   useEffect(() => { if (visible) call("notes.vaults", {}).then(setVaults, (e) => setError(errorText(e))); }, [visible]);
   useEffect(() => {
     if (!visible) return;
     let current = true;
-    const timer = setTimeout(() => call("notes.search", { query, limit: more ? 50 : 5, ...(vault ? { vault } : {}) }).then((found) => current && setNotes(found), (e) => setError(errorText(e))), query ? 250 : 0);
+    const timer = setTimeout(() => call("notes.search", { query, limit: more ? 50 : 5, meaning: true, ...(vault ? { vault } : {}) }).then((found) => {
+      if (!current) return;
+      setNotes(found);
+      // Asked after the search: a question is what starts the index.
+      if (query.trim()) void call("notes.meaning", {}).then((m) => current && setMeaning(m.state === "off" ? "Szukam samymi słowami: Ollama nie odpowiada albo brakuje modelu bge-m3." : m.state === "working" ? `Szukanie po znaczeniu: gotowe ${m.indexed} z ${m.total} notatek, reszta liczy się w tle.` : ""), () => undefined);
+    }, (e) => setError(errorText(e))), query ? 250 : 0);
     return () => { current = false; clearTimeout(timer); };
   }, [visible, query, vault, version, more]);
   const open = (path: string) => call("notes.read", { path }).then((n) => { setNote(n); setMode("read"); setError(null); }, (e) => setError(errorText(e)));
@@ -112,7 +118,7 @@ export function KnowledgeView({ visible, pick }: { visible: boolean; pick: { pat
           {vaults.map((v) => <option key={v} value={v}>{v}</option>)}
         </select>
         <input type="search" aria-label="Szukaj w notatkach" placeholder="Szukaj w notatkach" value={query} onChange={(e) => setQuery(e.target.value)} />
-        <p className="hint">{query.trim() ? "Najlepsze wyniki" : "Ostatnio zmienione"}</p>
+        <p className="hint">{query.trim() ? `Najlepsze wyniki${meaning && `. ${meaning}`}` : "Ostatnio zmienione"}</p>
         <ul>
           {notes?.map((n) => (
             <li key={n.path}>

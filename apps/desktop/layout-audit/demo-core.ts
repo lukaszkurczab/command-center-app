@@ -160,6 +160,7 @@ const demo: typeof handlers = {
   "workflow.connectors": () => [{ name: "Expo", connected: true, tools: 57, readOnly: 41 }, { name: "GitHub", connected: true, tools: 34, readOnly: 20 }, { name: "Google Drive", connected: false, tools: 0, readOnly: 0 }],
   "workflow.try": () => [{ order: "dokończ przypomnienia i uruchom testy", project: "Zielnik", now: "zadanie UI-11", tried: "zadanie UI-11" }, { order: "popraw ekran rośliny", project: "Zielnik", now: "idzie tak, jak napisane", tried: "lista do wyboru (2)" }],
   "notes.vaults": () => ["Notatki", "Trasa", "Zielnik"],
+  "notes.meaning": () => ({ indexed: 3, total: 3, state: "idle" }),
   "notes.agenda": () => ({
     sections: [
       { title: "Otwarte", status: "aktywny", tasks: [

@@ -20,3 +20,10 @@ export const agentGuidance = `You are working inside a run of the Command Center
 - The last two lines of your final answer are exactly these, each on its own line, when you changed files:
 Commit: <one English sentence in the imperative, at most 72 characters, saying what the change does; the app uses it as the commit message>
 Niesprawdzone: <what you could not check, in Polish, or "nic">`;
+
+/** Added for a run of a series (ADR-094): the app starts the next task only on the word of this line. */
+export const seriesGuidance = `- This run is one of a series: when its task is done, the app merges the work and starts the next task of the plan by itself. In your final answer, right above the "Commit:" line (or as the last line when you changed no files), write one more line of its own, in Polish, and exactly one of these:
+Stan: gotowe
+Stan: decyzja — <what the owner has to decide>
+Stan: niepełne — <what is missing>
+"gotowe" only when every requirement is met and nothing in the task waits for a decision of the owner. When you chose between options that are the owner's to choose, or could start no task, it is not "gotowe". What can only be checked on the owner's own device does not hold the series back: name it under "Niesprawdzone".`;

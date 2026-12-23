@@ -57,11 +57,11 @@ export class Alerts {
     }
   }
 
-  /** A completed run is news only after the check of its result (ADR-084). */
-  onRunSettled(runId: string): void {
+  /** A completed run is news only after the check of its result (ADR-084). `stopped`: a series cannot go on without the owner. */
+  onRunSettled(runId: string, stopped = false): void {
     const found = this.#services.uow.run((tx) => ({ run: tx.runs.get(runId), review: tx.runPlans.get(runId)?.review?.state }));
     if (found.run?.status !== "completed" || !this.#runs.delete(runId)) return;
-    this.#send(found.review === "gaps" || found.review === "error" ? "Praca wymaga Twojej uwagi" : "Praca zakończona", found.run.title);
+    this.#send(stopped || found.review === "gaps" || found.review === "error" ? "Praca wymaga Twojej uwagi" : "Praca zakończona", found.run.title);
   }
 
   /** Only tasks the owner ordered: a job linked to a run was that run's helper (until ADR-076). */

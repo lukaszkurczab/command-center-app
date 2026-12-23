@@ -2,14 +2,14 @@ import { createHash, randomUUIDv7 } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { defaultStages, type ErrorCode, eventRegistry, jsonSchemaOf, reviewAnswerSchema, type Integration, type ProjectsGithub, type JobSummary, type RunSummary, type RuntimeStatus, type SubmitRun, type TryStage } from "@command-center/contracts";
+import { defaultStages, type ErrorCode, eventRegistry, jsonSchemaOf, reportOf, reviewAnswerSchema, seriesGuidance, type Integration, type ProjectsGithub, type JobSummary, type RunSummary, type RuntimeStatus, type SubmitRun, type TryStage } from "@command-center/contracts";
 import {
   ApprovalBroker, AppError, ClaudeStatusService, type ClaudeProvider, type Clock, createAuditConsumer, errorMessage, nextDue, measured, transcriptRetentionDays, type IdGenerator, type Workspace, JobService, JobWorker, LocalModelMonitor,
   Alerts, RepositoryService, route, RunService, RunWorker, SettingsService, type Transaction, assistNote, Planner, suggestBlocks, type Proposal, type TaskCandidate, choosePlugins, type Connector, connectorsAsPlugins, connectorTools, prepareTask, readFollowUp, taskTitle, grantsOf, tryStage, WorkflowService, maxReturns, returnText, reviewGuidance, reviewPrompt, verdictOf } from "@command-center/core";
 import { checkCommand, memoryPressure, runCheck, GithubReader, LearningStore, ProjectReader, taskCandidates, Shots, SolutionRunner, Trainer,
   BackupStore, ChildProcesses, ConsumerRunner, createPolicy, type Database, directoryInspector, executableInspector, GitRunner, GitStatusInspector, GitWorktrees,
   inputReader, InstanceLock, type Logger, migrations, OllamaClient, openStore, type PreviousShutdown, SdkClaudeProvider, quarantineDatabase, reapSurvivors, recordInstanceStart, Screen,
-  recordInstanceStop, restoreDatabase, schemaVersion, SqliteUnitOfWork, startWatchdog, touchInstance, type Watchdog, KnowledgeReader, listAutomations, readSchedules, saveAutomation, saveSchedule, startDue, MacCalendar, installedPlugins, Whisper, Voice } from "@command-center/infra";
+  recordInstanceStop, restoreDatabase, schemaVersion, SqliteUnitOfWork, startWatchdog, touchInstance, type Watchdog, KnowledgeReader, NoteVectors, vectorModel, listAutomations, readSchedules, saveAutomation, saveSchedule, startDue, MacCalendar, installedPlugins, Whisper, Voice } from "@command-center/infra";
 import { RpcServer } from "./rpc-server.ts";
 import { installTestHooks } from "./test-hooks.ts";
 
@@ -164,7 +164,8 @@ export class Runtime {
         },
         "notes.agenda": () => this.#ready().notes.agenda(),
         "notes.vaults": () => this.#ready().notes.vaults(),
-        "notes.search": ({ query, vault, limit }) => this.#ready().notes.search(query, vault, limit),
+        "notes.search": ({ query, vault, limit, meaning }) => this.#ready().notes.search(query, vault, limit, meaning),
+        "notes.meaning": () => this.#ready().notes.meaning(),
         "notes.openObsidian": async ({ path }) => {
           const { notes, children } = this.#ready();
           await children.spawn({ label: "open", command: "/usr/bin/open", args: [notes.link(path)], env: {} });
@@ -304,6 +305,7 @@ export class Runtime {
           runWorker.wake();
           return run;
         },
+        "runs.endSeries": ({ id }) => this.#ready().runs.endSeries(id),
         "runs.interrupt": async ({ id }) => {
           const { runs, runWorker } = this.#ready();
           await runWorker.interrupt(id);
@@ -458,8 +460,7 @@ export class Runtime {
           const roots = run.worktreePath ? [run.worktreePath, ...(runs.workspaceOf(id)?.repos.map((r) => join(run.worktreePath!, r.name)) ?? [])] : [];
           const files = roots.flatMap((root) => ["CLAUDE.md", ".claude/CLAUDE.md", ".claude/settings.json"].map((name) => join(root, name)))
             .filter((file) => existsSync(file)).map((file) => ({ path: file.slice(run.worktreePath!.length + 1), chars: statSync(file).size }));
-          const { instructions } = this.#stagesOf(id).stages;
-          return { guidance: instructions.enabled ? instructions.text : "", files, plugins: runs.plugins(id) };
+          return { guidance: this.#guidanceOf(id), files, plugins: runs.plugins(id) };
         },
         "system.resources": async () => {
           const { children, ollama } = this.#ready();
@@ -667,10 +668,7 @@ export class Runtime {
       choosePlugins: async (text, workspace, ask) => choosePlugins(text, tools(workspace), workflow.stages(workspace?.project ?? null).stages.plugins, ask),
       readFollowUp: async (text, about, workspace, ask) => readFollowUp(text, about, tools(workspace), workflow.stages(workspace?.project ?? null).stages, ask),
       connectors: connectorsOf,
-      guidance: (project) => {
-        const { instructions } = workflow.stages(project).stages;
-        return instructions.enabled ? instructions.text : "";
-      },
+      guidance: (id) => this.#guidanceOf(id),
       // Read at the start of every run, so a change in Settings applies to the next run without a restart.
       // A task with outside text stays careful, unless the classifier is on: judging such text is what it is for.
       policy: (worktreePath, vaultPath, careful, asked, connectors) => createPolicy(worktreePath, careful && settings.get().approvalMode !== "auto" ? "careful" : settings.get().approvalMode, vaultPath,
@@ -682,8 +680,10 @@ export class Runtime {
         await this.#noteChanges(id);
         const complete = await this.#review(id);
         if (this.#shutdown) return;
-        this.#open?.alerts.onRunSettled(id);
-        if (complete) await this.#autoMerge(id);
+        // In a series only its end is news.
+        if (!runs.series(id)) alerts.onRunSettled(id);
+        const delivered = complete && (await this.#autoMerge(id));
+        await this.#nextOfSeries(id, complete, delivered);
       },
       onPreflight: (result) => claude.recordPreflight(result),
       onQuota: (quota) => this.#recordQuota(claude, quota),
@@ -710,6 +710,7 @@ export class Runtime {
     claude.onChange = () => this.server.notify("claude.statusChanged", claude.status());
     const notes = new KnowledgeReader({
         vaults: process.env.COMMAND_CENTER_VAULTS ?? join(homedir(), "Desktop", "Vaults"),
+        vectors: this.#noteVectors(client),
       });
     // Tests must never read the owner's calendar or make the system ask about it.
     const calendar = testing ? unavailableCalendar : new MacCalendar(children, join(dirname(process.execPath), "cc-calendar"));
@@ -771,6 +772,16 @@ export class Runtime {
   }
 
   /** Also wakes the queue, so waiting jobs continue as soon as Ollama is back. */
+  /** The file is only a cache: when it cannot be opened, notes are searched by words alone. */
+  #noteVectors(client: OllamaClient): NoteVectors | undefined {
+    try {
+      return new NoteVectors(join(this.#dataDir, "data", "note-vectors.sqlite"), (texts) => client.embed(vectorModel, texts));
+    } catch (error) {
+      this.#logger.warn("note vectors unavailable", { error: errorMessage(error) });
+      return undefined;
+    }
+  }
+
   #checkOllama(monitor: LocalModelMonitor): void {
     monitor.check().then(
       () => this.#open?.ollama === monitor && this.#open.worker.wake(),
@@ -950,7 +961,15 @@ export class Runtime {
         return;
       }
       open.runs.note(id, result.failed.length === 0 ? `${where}CI zielone.` : `${where}CI czerwone.\n${result.failed.join("\n")}`);
-      if (result.failed.length > 0) open.alerts.onCiFailed(open.runs.summary(id).title);
+      if (result.failed.length === 0) return;
+      const { title, repositoryId, repositoryName } = open.runs.summary(id);
+      open.alerts.onCiFailed(title);
+      // The tasks that came after stand on what broke CI: the one under way ends, no other starts.
+      for (const run of open.runs.list()) {
+        if (!run.plan?.series || run.repositoryId !== repositoryId || run.repositoryName !== repositoryName) continue;
+        open.runs.endSeries(run.id);
+        open.runs.note(run.id, `Seria zatrzymana: CI jest czerwone po pracy „${title}”. Po tym zadaniu następne się nie zacznie.`);
+      }
     }, 60_000);
     timer.unref();
   }
@@ -995,16 +1014,73 @@ export class Runtime {
     return false;
   }
 
-  /** ADR-051: with the switch on, a completed run is merged by itself. */
-  async #autoMerge(id: string): Promise<void> {
+  #guidanceOf(id: string): string {
+    const { instructions } = this.#stagesOf(id).stages;
+    return [instructions.enabled ? instructions.text : "", this.#ready().runs.series(id) ? seriesGuidance : ""].filter(Boolean).join("\n");
+  }
+
+  /**
+   * ADR-094: after a task that is done, checked and merged, the next one of the plan starts as a run of its own. Whatever is not
+   * plainly in order stops the series. The counter then stays with the run, so the series goes on once the owner settled it there.
+   */
+  async #nextOfSeries(id: string, complete: boolean, delivered: boolean): Promise<void> {
     const open = this.#open;
-    if (!open || !open.settings.get().autoMerge || open.runs.summary(id).status !== "completed") return;
+    if (!open || this.#shutdown) return;
+    const { runs, alerts } = open;
+    const series = runs.series(id);
+    const run = runs.summary(id);
+    if (run.status !== "completed") return; // sent back, waiting for the limit, or stopped by the owner
+    if (!series) return alerts.onRunSettled(id);
+    const { state } = reportOf(runs.get(id).messages);
+    const task = run.plan?.task ?? /^Zadanie ([^\n:]+): /.exec(run.title)?.[1];
+    const problem = !complete ? "kontrola wyniku nie potwierdziła, że zadanie jest gotowe"
+      : state === null ? "Claude nie napisał, czy zadanie jest gotowe"
+      : !/^gotowe\.?$/i.test(state) ? state
+      : !task && series.done > 0 ? "Claude nie wybrał zadania z planu"
+      : !delivered ? "zmiany nie trafiły w całości do Twojej gałęzi"
+      : null;
+    if (problem !== null) {
+      runs.note(id, `Seria stoi: ${problem}. Ruszy dalej, gdy napiszesz w tej rozmowie i zadanie będzie gotowe.`);
+      return alerts.onRunSettled(id, true);
+    }
+    const workspace = runs.workspaceOf(id);
+    const total = series.done + 1 + series.left;
+    try {
+      const more = series.left > 0 && (await open.openTasks(workspace)).length > 0;
+      if (this.#open !== open || this.#shutdown) return;
+      if (!runs.series(id)) return alerts.onRunSettled(id); // the owner ended it meanwhile
+      if (!more) {
+        runs.endSeries(id);
+        runs.note(id, `Seria skończona, zadań: ${series.done + 1}.${series.left > 0 ? " W planie nie ma więcej wolnych zadań." : ""}`);
+        return alerts.onRunSettled(id);
+      }
+      // Only the owner's own words carry the consent to push on, never the card of a task pasted below them.
+      const push = grantsOf((runs.order(id) ?? "").split(/^Zadanie [^\n:]+: /m)[0]!).push;
+      await this.#submit({
+        repositoryId: run.repositoryId, ...(workspace ? { project: workspace.project } : {}), model: run.model,
+        prompt: push ? "Następne zadanie i wypchnij" : "Następne zadanie z planu", series: { left: series.left - 1, done: series.done + 1 },
+      });
+      runs.endSeries(id);
+      runs.note(id, `Seria idzie dalej: zadanie ${series.done + 2} z ${total} jest w kolejce jako osobna praca.`);
+    } catch (error) {
+      if (this.#open !== open || this.#shutdown) return;
+      runs.note(id, `Seria stoi: następne zadanie się nie zaczęło. ${errorMessage(error)}`);
+      alerts.onRunSettled(id, true);
+    }
+  }
+
+  /** ADR-051: with the switch on, a completed run is merged by itself. True when nothing is left to deliver. */
+  async #autoMerge(id: string): Promise<boolean> {
+    const open = this.#open;
+    if (!open || open.runs.summary(id).status !== "completed") return false;
+    const unchanged = open.runs.summary(id).plan?.changed === false;
+    if (!open.settings.get().autoMerge) return unchanged;
     const { stages } = this.#stagesOf(id);
     if (!stages.check.enabled) {
       if (open.runs.summary(id).plan?.changed) open.runs.note(id, "Nie scaliłem automatycznie, bo sprawdzanie wyniku jest wyłączone w zakładce Workflow.");
-      return;
+      return unchanged;
     }
-    await this.#mergeAfterChecks(id, undefined, true);
+    return (await this.#mergeAfterChecks(id, undefined, true)) || unchanged;
   }
 
   async #push(id: string, includeOthers?: boolean) {
@@ -1041,26 +1117,32 @@ export class Runtime {
     return results.find((r) => !r.pushed) ?? results[0]!;
   }
 
-  /** Merges only what passed its tests. Anything that stops it is written in the run. */
-  async #mergeAfterChecks(id: string, message?: string, automatic = false): Promise<void> {
-    if (this.#merging.has(id)) return;
+  /** Merges only what passed its tests. Anything that stops it is written in the run. True when all of it was merged, and pushed if the order asked. */
+  async #mergeAfterChecks(id: string, message?: string, automatic = false): Promise<boolean> {
+    if (this.#merging.has(id)) return false;
     this.#merging.add(id);
     const stopped = automatic ? "Nie scaliłem automatycznie" : "Nie scaliłem";
     try {
       const { turns } = this.#ready().runs.summary(id);
       const passed = await this.#check(id);
-      if (this.#shutdown) return;
+      if (this.#shutdown) return false;
       const { runs } = this.#ready();
-      if (!passed) return runs.note(id, `${stopped}, bo testy nie przeszły.`);
-      if (runs.summary(id).turns !== turns) return runs.note(id, `${stopped}, bo praca ruszyła dalej w czasie testów.`);
+      const moved = runs.summary(id).turns !== turns;
+      if (!passed || moved) {
+        runs.note(id, !passed ? `${stopped}, bo testy nie przeszły.` : `${stopped}, bo praca ruszyła dalej w czasie testów.`);
+        return false;
+      }
       const { merged } = await this.#integrate(id, message, automatic);
       // "Wypchnij" in the order: the app pushes what it has just merged, with the same guard as the button.
       if (merged && grantsOf(this.#ready().runs.asked(id)).push) {
         const pushed = await this.#push(id);
         if (!pushed.pushed && pushed.others?.length) this.#ready().runs.note(id, `Nie wypchnąłem: ${pushed.reason}`);
+        return pushed.pushed;
       }
+      return merged;
     } catch (error) {
       this.#open?.runs.note(id, `${stopped}: ${errorMessage(error)}`);
+      return false;
     } finally {
       this.#merging.delete(id);
     }

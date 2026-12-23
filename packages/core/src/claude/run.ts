@@ -58,6 +58,9 @@ export const approvalExpiryMs = 30 * 60_000;
 /** What the owner sees when the limit signal has no reset time. */
 export const fallbackPauseMs = 60 * 60_000;
 
+/** One turn has a limit of steps; a task that needs more goes on by itself this many times before it waits for the owner. */
+export const maxContinuations = 3;
+
 export const continuePrompt = "The previous turn was interrupted. Continue where you stopped, without repeating finished work.";
 
 export interface UsageTurn {

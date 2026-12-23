@@ -5,6 +5,8 @@ import { z } from "zod";
 const defaultPort = 11_434;
 const probeTimeoutMs = 3_000;
 const maxResponseBytes = 16 * 1024 * 1024;
+/** A cold embedding model loads first. */
+const embedTimeoutMs = 60_000;
 
 const versionSchema = z.object({ version: z.string() });
 const modelsSchema = z.object({ models: z.array(z.object({ name: z.string() })) });
@@ -58,6 +60,11 @@ export class OllamaClient implements LocalModel {
 
   async unload(model: string): Promise<void> {
     await this.#call("POST", "/api/generate", z.object({ done: z.boolean() }), { model, keep_alive: 0, stream: false });
+  }
+
+  /** One vector for each text. The model stays loaded for Ollama's usual five minutes. */
+  async embed(model: string, input: string[]): Promise<number[][]> {
+    return (await this.#call("POST", "/api/embed", z.object({ embeddings: z.array(z.array(z.number())).length(input.length) }), { model, input }, AbortSignal.timeout(embedTimeoutMs))).embeddings;
   }
 
   async chat(body: ChatRequest, signal: AbortSignal): Promise<ChatAnswer> {

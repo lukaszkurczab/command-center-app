@@ -124,7 +124,7 @@ export const eventRegistry = new EventRegistry({
   "claude.run_started": { versions: { 1: z.object({ turn: z.number().int(), resumed: z.boolean() }) } },
   "claude.run_completed": { versions: { 1: z.object({ turn: z.number().int(), inputTokens: z.number().int(), outputTokens: z.number().int() }) } },
   "claude.run_failed": { versions: { 1: z.object({ code: runFailureCodeSchema }) } },
-  "claude.run_interrupted": { versions: { 1: z.object({ by: z.enum(["owner", "usage_limit", "shutdown", "runtime_lost"]) }) } },
+  "claude.run_interrupted": { versions: { 1: z.object({ by: z.enum(["owner", "usage_limit", "max_turns", "shutdown", "runtime_lost"]) }) } },
   "claude.run_cancelled": { versions: { 1: z.object({}) } },
   "claude.run_deleted": { versions: { 1: z.object({}) } },
   "claude.run_retitled": { versions: { 1: z.object({}) } },

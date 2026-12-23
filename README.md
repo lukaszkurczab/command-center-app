@@ -1,5 +1,7 @@
 # Command Center
 
+[![check](https://github.com/lukaszkurczab/command-center-app/actions/workflows/check.yml/badge.svg)](https://github.com/lukaszkurczab/command-center-app/actions/workflows/check.yml)
+
 A personal macOS app I built to run my own work as a solo developer. It drives the Claude Code that is already installed on the machine, asks me before anything risky, has a second agent check every result, and keeps projects, plans, notes and the calendar in one window. All data stays on the Mac.
 
 It is a tool for one user, not a product. The interface is in Polish because that is how I work. The screenshots below show made-up projects: you can open the same view yourself with `pnpm demo`.
@@ -28,7 +30,7 @@ It is a tool for one user, not a product. The interface is in Polish because tha
 
 ![Project state, decisions and plan progress](docs/screenshots/projects.png)
 
-Also inside: a local model (Ollama) that only runs when I click, for summarising long logs before they are sent; notes from Obsidian vaults with search; a day plan built from the calendar; scheduled tasks; spoken conversation with a running session; coding exercises run in a QuickJS sandbox.
+Also inside: a local model (Ollama) that only runs when I click, for summarising long logs before they are sent; notes from Obsidian vaults with search, where a question asked in a sentence is also ranked by meaning with a local embedding model (`bge-m3`), measured before it was built: the right note in the first five for 25 of 30 questions, against 18 by words alone (19 against 16 when a vault of 3,300 unrelated notes competes); a day plan built from the calendar; scheduled tasks; spoken conversation with a running session; coding exercises run in a QuickJS sandbox.
 
 ## How it is built
 

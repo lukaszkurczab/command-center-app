@@ -1,9 +1,9 @@
 import type { DomainEvent, EventSource, RunDetail, RunFailureCode, RunMessage, RunSummary, SubmitRun } from "@command-center/contracts";
-import { type ClaudeModel, claudeModelSchema, maxPromptChars, reportOf, type PlanStep, type Review, reviewMark, type RunPlan, type TaskBrief } from "@command-center/contracts";
+import { type ClaudeModel, claudeModelSchema, maxPromptChars, reportOf, type PlanStep, type Review, reviewMark, type Series, type RunPlan, type TaskBrief } from "@command-center/contracts";
 import { AppError } from "../errors.ts";
 import type { Conversation } from "./classify.ts";
 import type { QueueState, Services, Transaction } from "../ports.ts";
-import { continuePrompt, maxRunInterruptions, type Run, runTransitions, type UsageTurn, type Workspace } from "./run.ts";
+import { continuePrompt, maxContinuations, maxRunInterruptions, type Run, runTransitions, type UsageTurn, type Workspace } from "./run.ts";
 
 const owner: EventSource = { type: "user", id: "owner" };
 const runtime: EventSource = { type: "system", id: "runtime" };
@@ -63,8 +63,13 @@ export class RunService {
         version: 1,
       };
       tx.runs.insert(run);
-      if (request.careful) tx.runPlans.put(id, { summary: "", steps: [], plugins: [], ...request.plan, careful: true });
-      if (request.plan) tx.runPlans.put(id, { summary: request.plan.summary, steps: request.plan.steps, plugins: request.plan.plugins });
+      const { plan, careful, series } = request;
+      if (plan || careful || series) {
+        tx.runPlans.put(id, {
+          summary: plan?.summary ?? "", steps: plan?.steps ?? [], plugins: plan?.plugins ?? [],
+          ...(careful ? { careful } : {}), ...(series ? { series } : {}), ...(plan || careful ? {} : { prepareDue: true }),
+        });
+      }
       tx.messages.append(id, 1, { kind: "user", text: prompt, toolName: null, toolUseId: null, status: null }, this.#services.ids.next(), now);
       this.#event(tx, run, "claude.run_queued", owner, { turn: 1, model, repositoryId: repository.id });
     });
@@ -80,8 +85,8 @@ export class RunService {
       const repository = tx.repositories.get(run.repositoryId);
       if (!repository || repository.disconnectedAt !== null) throw new AppError("NOT_FOUND", "Repository is not connected", { id: run.repositoryId });
       const plan = tx.runPlans.get(id);
-      if (plan?.ask || plan?.delivery || plan?.verification || plan?.review || plugins.length > 0) {
-        const { ask: _ask, delivery: _delivery, verification: _verification, review: _review, ...rest } = plan ?? { summary: "", steps: [], plugins: [] }; // a follow-up is an answer too, and brings new changes
+      if (plan?.ask || plan?.delivery || plan?.verification || plan?.review || plan?.continued || plugins.length > 0) {
+        const { ask: _ask, delivery: _delivery, verification: _verification, review: _review, continued: _continued, ...rest } = plan ?? { summary: "", steps: [], plugins: [] }; // a follow-up is an answer too, and brings new changes
         tx.runPlans.put(id, { ...rest, plugins: [...new Set([...rest.plugins, ...plugins])] });
       }
       const now = this.#services.clock.now();
@@ -134,7 +139,8 @@ export class RunService {
    * and waits for the owner (`answer`), so nothing is spent on a guess.
    */
   applyBrief(id: string, brief: TaskBrief, ask: RunPlan["ask"] = undefined): void {
-    this.#whileActive(id, (tx) => tx.runPlans.put(id, { summary: "", steps: [], plugins: brief.plugins, ...(brief.task ? { task: brief.task } : {}), ...(ask ? { ask, pluginsDue: true } : {}) }));
+    const series = this.series(id);
+    this.#whileActive(id, (tx) => tx.runPlans.put(id, { summary: "", steps: [], plugins: brief.plugins, ...(series ? { series } : {}), ...(brief.task ? { task: brief.task } : {}), ...(ask ? { ask, pluginsDue: true } : {}) }));
     if (brief.title) this.retitle(id, brief.title);
     if (ask) this.interrupted(id, "owner");
   }
@@ -278,7 +284,23 @@ export class RunService {
   }
 
   hasPlan(id: string): boolean {
-    return this.#services.uow.run((tx) => tx.runPlans.get(id) !== null && tx.runPlans.get(id) !== undefined);
+    const plan = this.#services.uow.run((tx) => tx.runPlans.get(id));
+    return plan !== null && plan !== undefined && !plan.prepareDue;
+  }
+
+  series(id: string): Series | null {
+    return this.#services.uow.run((tx) => tx.runPlans.get(id)?.series ?? null);
+  }
+
+  /** What the run is doing goes on; no other task starts after it. */
+  endSeries(id: string): RunSummary {
+    if (!this.series(id)) return this.summary(id);
+    return this.#commit(id, (tx) => {
+      const run = this.#require(tx, id);
+      const { series: _series, ...plan } = tx.runPlans.get(id)!;
+      tx.runPlans.put(id, plan);
+      tx.runs.update({ ...run, version: run.version + 1 });
+    });
   }
 
   plugins(id: string): string[] {
@@ -537,6 +559,22 @@ export class RunService {
       const next = this.#move(tx, run, "queued", { pendingPrompt: continuePrompt, finishedAt: null, queuedAt: this.#services.clock.now() });
       this.#event(tx, next, "claude.run_interrupted", runtime, { by: "usage_limit" });
     });
+  }
+
+  /** The turn ran out of steps: the run goes on by itself, before anything queued later. False once it did so too often in a row. */
+  continueTurn(id: string): boolean {
+    let goesOn = false;
+    this.#whileActive(id, (tx, run) => {
+      const plan = tx.runPlans.get(id) ?? { summary: "", steps: [], plugins: [] };
+      const continued = (plan.continued ?? 0) + 1;
+      if (continued > maxContinuations) return;
+      goesOn = true;
+      tx.runPlans.put(id, { ...plan, continued });
+      const next = this.#move(tx, run, "queued", { pendingPrompt: continuePrompt, finishedAt: null });
+      this.#event(tx, next, "claude.run_interrupted", runtime, { by: "max_turns" });
+    });
+    if (goesOn) this.note(id, "Claude doszedł do limitu kroków w jednej turze, więc aplikacja sama kazała mu kontynuować.");
+    return goesOn;
   }
 
   /** At start no run can be active, so such rows were left by a runtime that died. */

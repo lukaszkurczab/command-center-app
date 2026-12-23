@@ -10,6 +10,7 @@ export * from "./projects/github.ts";
 export * from "./projects/knowledge.ts";
 export * from "./projects/automations.ts";
 export * from "./projects/reader.ts";
+export * from "./projects/vectors.ts";
 export * from "./process/process-table.ts";
 export * from "./process/reaper.ts";
 export * from "./process/watchdog.ts";

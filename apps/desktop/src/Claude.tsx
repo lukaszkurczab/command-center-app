@@ -20,7 +20,7 @@ import { Conversation, MicButton, SpeakButton } from "./speech.tsx";
 import { runDuration, useNow } from "./metrics.ts";
 import {
   formatAgo, formatClock, formatCount, formatDuration, formatTime, modelText, pluginLabel, runFailureText,
-  runLabel, runTone, taskText, projectLabel,
+  runLabel, seriesLabel, runTone, taskText, projectLabel,
 } from "./texts.ts";
 import { JobPane, NewLocalJob } from "./Jobs.tsx";
 import { type Block, type Step, toBlocks } from "./steps.ts";
@@ -330,6 +330,10 @@ function NewRun({ visible, onCreated, draft, onDraftUsed }: { visible: boolean; 
   const [diagram, setDiagram] = useState(false);
   const [careful, setCareful] = useState(false);
   const [autoMerge, setAutoMerge] = useState(false);
+  // Tasks of the plan to do one after another; the next one builds on the merged result of the one before.
+  const [count, setCount] = useState(1);
+  const canChain = project?.plan != null && autoMerge && !careful;
+  const chained = canChain && count > 1;
   const [condensed, setCondensed] = useState<string | null>(null);
   const { busy, error, run } = useAction();
 
@@ -404,11 +408,13 @@ function NewRun({ visible, onCreated, draft, onDraftUsed }: { visible: boolean; 
   };
 
   const submit = async () => {
-    const request = [prompt.trim(), ...chosen.map((t) => taskPrompt(project!, t))].filter(Boolean).join("\n\n");
+    const typed = prompt.trim() || (chained && chosen.length === 0 ? "Następne zadanie z planu" : "");
+    const request = [typed, ...chosen.map((t) => taskPrompt(project!, t))].filter(Boolean).join("\n\n");
     const text = `${request}${diagram ? `\n\n${diagramHint}` : ""}`;
     const repositoryId = project ? await repositoryOf(project) : target === "none" ? (await call("repositories.scratch", {})).id : target;
-    const created = await call("runs.submit", { ...(careful ? { careful: true } : {}), repositoryId, ...(project ? { project: project.name } : {}), prompt: text, model });
+    const created = await call("runs.submit", { ...(careful ? { careful: true } : {}), repositoryId, ...(project ? { project: project.name } : {}), prompt: text, model, ...(chained ? { series: { left: count - 1, done: 0 } } : {}) });
     setPrompt("");
+    setCount(1);
     setPicked([]);
     onCreated(created.id);
   };
@@ -441,6 +447,12 @@ function NewRun({ visible, onCreated, draft, onDraftUsed }: { visible: boolean; 
           <select aria-label="Model" value={model} title={modelText[model].hint} onChange={(event) => setModel(event.target.value as ClaudeModel)}>
             {claudeModels.map((m) => <option key={m} value={m}>{modelText[m].name}</option>)}
           </select>
+          {canChain && (
+            <select aria-label="Ile zadań z planu" value={count} title="Po każdym gotowym, sprawdzonym i scalonym zadaniu samo zaczyna się następne z planu. Staje, gdy potrzebna jest Twoja decyzja albo coś się nie uda." onChange={(event) => setCount(Number(event.target.value))}>
+              <option value={1}>Jedno zadanie</option>
+              {[2, 3, 5, 10].map((n) => <option key={n} value={n}>Zadania z planu: {n}</option>)}
+            </select>
+          )}
           {summaries.length > 0 && (
             <select aria-label="Wstaw streszczenie z zadania lokalnego" value="" onChange={(event) => event.target.value && void run(() => insertSummary(event.target.value))}>
               <option value="">Wstaw streszczenie…</option>
@@ -452,7 +464,7 @@ function NewRun({ visible, onCreated, draft, onDraftUsed }: { visible: boolean; 
           <label className="check" title="Po udanej pracy zmiany trafiają od razu do Twojej gałęzi (bez wypychania). Dotyczy wszystkich prac.">
             <input type="checkbox" checked={autoMerge} onChange={(event) => void run(async () => setAutoMerge((await call("settings.update", { autoMerge: event.target.checked })).autoMerge))} /> Scal po zakończeniu
           </label>
-          <IconButton type="submit" icon="send" label={busy ? "Wysyłam…" : "Zleć Claude"} className="primary send" disabled={busy || (prompt.trim() === "" && chosen.length === 0) || target === ""} />
+          <IconButton type="submit" icon="send" label={busy ? "Wysyłam…" : "Zleć Claude"} className="primary send" disabled={busy || (prompt.trim() === "" && chosen.length === 0 && !chained) || target === ""} />
         </div>
       </form>
       {prompt.length > longContextChars && condensed === null && (
@@ -668,7 +680,11 @@ function RunPane({ pending, run: summary, tick, claude, onNext, onOpen, onDelete
           <div className="pane-head">
             <strong title={summary.title}>{summary.title}</strong>
             <span className="buttons">
+              {summary.plan?.series && <span className="chip">{seriesLabel(summary.plan.series)}</span>}
               <span className="chip" data-tone={runTone(summary)}>{runLabel(summary)}</span>
+              {summary.plan?.series && (
+                <button type="button" disabled={busy} title="To zadanie idzie do końca, następne z planu się nie zacznie." onClick={() => void run(() => call("runs.endSeries", { id }))}>Zakończ serię</button>
+              )}
               {status === "completed" && detail?.id === id && <WorkNote project={summary.repositoryName} title={summary.title} reply={detail.messages.findLast((m) => m.kind === "assistant")?.text ?? ""} />}
               {settled && (
                 <ConfirmButton label="Usuń wątek" icon="trash" confirm={`Usunąć bezpowrotnie rozmowę${unmerged}?`} disabled={busy || testing}

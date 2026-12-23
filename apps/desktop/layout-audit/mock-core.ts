@@ -19,7 +19,7 @@ export const run = (id: string, title: string, status: string, model: string, qu
 });
 const runs = [
   run("a1", "Popraw pytania z rozdziału o sieciach wirtualnych w certyfikacji AZ-104 i dodaj opis podsieci", "awaiting_approval", "sonnet", 14),
-  run("a2", "Dodaj testy do generatora map", "queued", "haiku", 6),
+  run("a2", "Dodaj testy do generatora map", "queued", "haiku", 6, { plan: { summary: "", plugins: [], steps: [], series: { left: 3, done: 1 } } }),
   { ...run("a3", "Przepisz walidator odpowiedzi tak, żeby przyjmował warianty zapisu liczb", "completed", "opus", 190), plan: { summary: "Walidator ma przyjmować warianty zapisu liczb. Gotowe, gdy testy przechodzą.", plugins: ["ponytail@ponytail"], steps: [{ title: "Znaleźć walidator i jego testy", status: "done" }, { title: "Dodać warianty zapisu z przecinkiem i spacją", status: "in_progress" }, { title: "Uruchomić testy", status: "pending" }], changed: true, review: { state: "gaps", gaps: ["Ta sama przyczyna została w drugim torze: start sesji nadal szuka tylko w puli trybu. `src/features/training/designInterviewTrainingRuntime.ts:180` filtruje `this.catalog.getPool(mode.modeId)`."], owner: ["Odbiór na telefonie. Trzeba fizycznego urządzenia."] } } },
   run("a4", "Napraw błąd w eksporcie PDF", "failed", "sonnet", 410, { failureCode: "EXECUTION_FAILED", failureMessage: "exit status 1: unexpected token in apps/runtime/src/claude/policy.ts" }),
   run("a5", "Uporządkuj nazwy w kontraktach", "interrupted", "sonnet", 800),
@@ -120,6 +120,7 @@ export const handlers: Record<string, (params: any) => unknown> = {
   "automations.save": () => ({}),
   "automations.schedule": () => ({}),
   "notes.vaults": () => ["CommandCenter", "Knowledge", "Fiszki"],
+  "notes.meaning": () => ({ indexed: 12, total: 40, state: "working" }),
   "notes.raw": () => ({ path: "Knowledge/Start.md", hash: "h", text: "---\ntype: index\n---\n# Start\n\n- **Zadania** — bieżące działania" }),
   "calendar.range": ({ from }) => {
     const h = (day: number, hour: number) => from + day * 86_400_000 + hour * 3_600_000;
