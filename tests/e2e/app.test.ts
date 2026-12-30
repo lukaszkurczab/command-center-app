@@ -7,7 +7,6 @@ import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { before, test, type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import { fakeOllama } from "../support/fake-ollama.ts";
 import { isAlive, killQuietly, waitFor, waitForExit } from "../support/processes.ts";
 
 const app = resolve("apps/desktop/src-tauri/target/release/bundle/macos/Command Center.app");
@@ -36,12 +35,12 @@ function environment(t: TestContext) {
   });
 
   /** Starts the app; the runtime executes `calls` every time it becomes ready. */
-  async function launch(calls: Call[] = [], ollamaPort = 1) {
+  async function launch(calls: Call[] = []) {
     writeFileSync(script, JSON.stringify(calls));
     const seen = hostLog().length;
     const env = {
       COMMAND_CENTER_DATA_DIR: root, COMMAND_CENTER_TEST_HOOKS: "1", COMMAND_CENTER_TEST_SCRIPT: script, COMMAND_CENTER_LOG_LEVEL: "debug",
-      COMMAND_CENTER_TEST_OLLAMA_PORT: String(ollamaPort), // never the owner's Ollama; nothing listens on port 1
+      COMMAND_CENTER_TEST_OLLAMA_PORT: "1", // never the owner's Ollama; nothing listens on port 1
     };
     // -g keeps the window in the background; `open` forwards the caller's environment, Finder would not.
     execFileSync("/usr/bin/open", ["-n", "-g", app, ...Object.entries(env).flatMap(([k, v]) => ["--env", `${k}=${v}`])], {
@@ -89,8 +88,8 @@ test("starts, connects the UI, persists state and quits cleanly", async (t) => {
   const runtime = await e.runtimeOf(host);
   const connected = await e.result("repositories.connect", runtime);
   const children = await e.childrenOf(runtime);
-  // Nothing in the script asks for the model statistics, so this call came from the window.
-  await waitFor("call from the UI", () => e.runtimeLog().find((l) => l.msg === "rpc" && l.method === "ollama.stats"));
+  // Nothing in the script asks for the runs, so this call came from the window.
+  await waitFor("call from the UI", () => e.runtimeLog().find((l) => l.msg === "rpc" && l.method === "runs.list"));
   process.kill(host, "SIGTERM");
   assert.deepEqual(await waitForExit([host, runtime, ...children], 8_000), []);
 
@@ -98,28 +97,6 @@ test("starts, connects the UI, persists state and quits cleanly", async (t) => {
   const second = await e.runtimeOf(secondHost);
   assert.equal((await e.result("runtime.status", second)).previousShutdown, "clean");
   assert.deepEqual(await e.result("repositories.list", second), [connected]);
-});
-
-test("a helper job survives a runtime crash and completes with the packaged binary", async (t) => {
-  const e = environment(t);
-  const ollama = await fakeOllama(t);
-  ollama.chat = ["hang"];
-  const params = { task: "summarize_context", source: { kind: "text", text: "ERROR broken\n".repeat(50) } };
-  const host = await e.launch([{ method: "jobs.submit", params }], ollama.port);
-  const runtime = await e.runtimeOf(host);
-  const { id } = await e.result("jobs.submit", runtime);
-  await waitFor("generation", () => ollama.requests.length === 1);
-  writeFileSync(join(e.root, "script.json"), JSON.stringify([{ method: "ollama.check" }])); // the restarted runtime must not submit again
-  killQuietly(runtime);
-  await e.runtimeOf(host, [runtime]);
-  await waitFor("second generation", () => ollama.requests.length === 2);
-  const db = new DatabaseSync(join(e.root, "data/command-center.db"), { readOnly: true });
-  t.after(() => db.close());
-  const row = await waitFor("completed job", () => {
-    const job = db.prepare("SELECT status, interruptions, result_json FROM ollama_jobs WHERE id = ?").get(id);
-    return job?.["status"] === "completed" && job;
-  });
-  assert.deepEqual([row["interruptions"], JSON.parse(String(row["result_json"])).task], [1, "summarize_context"]);
 });
 
 test("restarts a killed runtime and kills its children", async (t) => {

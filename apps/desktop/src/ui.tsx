@@ -1,16 +1,17 @@
+import { tr } from "@command-center/contracts";
 import { Icon, type IconName } from "./Icons.tsx";
 import { type ReactNode, useEffect, useId, useState, type KeyboardEvent, type ButtonHTMLAttributes } from "react";
-import { errorText } from "./texts.ts";
+import { errorText, runStages } from "./texts.ts";
 
 export function Section(
-  { title, hint, action, wide, fold, className, children }:
-  { title: string; hint?: string; action?: ReactNode; wide?: boolean; fold?: boolean; className?: string; children: ReactNode },
+  { title, hint, action, fold, className, children }:
+  { title: string; hint?: string; action?: ReactNode; fold?: boolean; className?: string; children: ReactNode },
 ) {
   const id = useId();
   // A folded section keeps its title visible and hides the rest, so rarely used tools do not push the daily view down.
   if (fold) {
     return (
-      <section aria-labelledby={id} className={["fold", className].filter(Boolean).join(" ")} data-wide={wide ? "" : undefined}>
+      <section aria-labelledby={id} className={["fold", className].filter(Boolean).join(" ")}>
         <details>
           <summary id={id}>{title}</summary>
           {hint && <p className="hint">{hint}</p>}
@@ -20,7 +21,7 @@ export function Section(
     );
   }
   return (
-    <section aria-labelledby={id} className={className} data-wide={wide ? "" : undefined}>
+    <section aria-labelledby={id} className={className}>
       <header>
         <h2 id={id}>{title}</h2>
         {action}
@@ -28,6 +29,35 @@ export function Section(
       {hint && <p className="hint">{hint}</p>}
       {children}
     </section>
+  );
+}
+
+/** What the light of a screen says: something waits for the owner, Claude is working, or all is quiet. */
+export type Mood = "wait" | "live" | "calm";
+
+/**
+ * A screen under a full-bleed picture. The mood sets `--light`, which colours the picture and the light around it.
+ * `scene` is SVG content on a 1600 × 480 canvas; a narrow window cuts its left side, which lies under the text anyway.
+ */
+export function Screen({ mood, scene, children }: { mood: Mood; scene: ReactNode; children: ReactNode }) {
+  return (
+    <div className="screen" data-mood={mood}>
+      <Scene>{scene}</Scene>
+      <div className="screen-body">{children}</div>
+    </div>
+  );
+}
+
+/** The picture on its own, for a screen that lays out its own body (Work). */
+export const Scene = ({ children }: { children: ReactNode }) => <svg className="scene" viewBox="0 0 1600 480" preserveAspectRatio="xMaxYMin slice" aria-hidden="true">{children}</svg>;
+
+const stageText = { done: tr("zrobione", "done"), now: tr("trwa", "in progress"), wait: tr("czeka na Ciebie", "waiting for you"), bad: "problem", todo: tr("przed nami", "ahead") } as const;
+/** How far a run has got, as a line of steps. */
+export function RunStages({ run }: { run: Parameters<typeof runStages>[0] }) {
+  return (
+    <ol className="run-stages" aria-label={tr("Etapy pracy", "Stages of the task")}>
+      {runStages(run).map((s) => <li key={s.label} data-state={s.state} title={`${s.label}: ${stageText[s.state]}`}>{s.label}</li>)}
+    </ol>
   );
 }
 
@@ -63,8 +93,8 @@ export function ErrorLine({ text }: { text: string | null }) {
   return <div role="alert">{text && <p className="error">{text}</p>}</div>;
 }
 
-/** Asks again in place before an action that replaces data. */
-export function ConfirmButton(props: { label: string; icon?: IconName; confirm: string; disabled?: boolean; onConfirm: () => void }) {
+/** Asks again in place before an action that replaces data. An icon stands for the label unless the button is `named`. */
+export function ConfirmButton(props: { label: string; icon?: IconName; named?: boolean; confirm: string; disabled?: boolean; onConfirm: () => void }) {
   const [asking, setAsking] = useState(false);
   useEffect(() => {
     if (!asking) return;
@@ -74,7 +104,7 @@ export function ConfirmButton(props: { label: string; icon?: IconName; confirm: 
   return (
     <button
       type="button"
-      className={asking ? "danger" : props.icon ? "icon-only" : ""}
+      className={asking ? "danger" : props.icon && !props.named ? "icon-only" : ""}
       aria-label={asking ? undefined : props.icon && props.label}
       title={props.icon && props.label}
       disabled={props.disabled}
@@ -84,7 +114,7 @@ export function ConfirmButton(props: { label: string; icon?: IconName; confirm: 
         if (asking) props.onConfirm();
       }}
     >
-      {asking ? props.confirm : props.icon ? <Icon name={props.icon} /> : props.label}
+      {asking ? props.confirm : props.icon ? <><Icon name={props.icon} />{props.named && props.label}</> : props.label}
     </button>
   );
 }

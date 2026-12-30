@@ -1,3 +1,4 @@
+import { tr } from "@command-center/contracts";
 import type { Services } from "./ports.ts";
 
 /** Sends one line to the owner outside the app window. */
@@ -6,11 +7,10 @@ export interface Notifier {
 }
 
 const openRun = new Set(["queued", "starting", "running", "awaiting_approval"]);
-const openJob = new Set(["queued", "running"]);
 
 /**
  * A notification means "your turn": something the owner ordered has finished, or it cannot go on without them (ADR-034).
- * Only that. Silent is anything that was already over when the app first saw it.
+ * Only that, and the reminders they set. Silent is anything that was already over when the app first saw it.
  * Nothing is sent while the window has focus.
  */
 export class Alerts {
@@ -19,7 +19,6 @@ export class Alerts {
   readonly #approvals = new Set<string>();
   /** Work seen unfinished since the app started; only that can be announced as finished. */
   readonly #runs = new Set<string>();
-  readonly #jobs = new Set<string>();
   #focused = false;
 
   constructor(services: Services, notifier: Notifier) {
@@ -33,15 +32,25 @@ export class Alerts {
   }
 
   /** A push of the owner's turned out red. */
+  onPrLeftOpen(title: string): void {
+    this.#send(tr("PR nie został scalony", "The PR was not merged"), title);
+  }
+
   onCiFailed(title: string): void {
-    this.#send("CI czerwone po wypchnięciu", title);
+    this.#send(tr("CI czerwone po wypchnięciu", "CI is red after the push"), title);
+  }
+
+  /** The owner asked to be told at this time. False while the window has focus: Today shows it, and it is sent once they look away. */
+  onReminderDue(title: string): boolean {
+    this.#send("Przypomnienie", title);
+    return !this.#focused;
   }
 
   onApprovalsChanged(): void {
     for (const approval of this.#services.uow.run((tx) => tx.approvals.pending())) {
       if (this.#approvals.has(approval.id)) continue;
       this.#approvals.add(approval.id);
-      this.#send("Claude czeka na Twoją zgodę", approval.description);
+      this.#send(tr("Claude czeka na Twoją zgodę", "Claude is waiting for your approval"), approval.description);
     }
   }
 
@@ -51,9 +60,9 @@ export class Alerts {
     if (openRun.has(run.status)) this.#runs.add(runId);
     else if (run.status === "completed") return; // the check of its result comes first: `onRunSettled`
     else if (this.#runs.delete(runId)) {
-      if (run.status === "interrupted" && this.#services.uow.run((tx) => tx.runPlans.get(runId))?.ask) this.#send("Praca czeka na Twoją odpowiedź", run.title);
+      if (run.status === "interrupted" && this.#services.uow.run((tx) => tx.runPlans.get(runId))?.ask) this.#send(tr("Praca czeka na Twoją odpowiedź", "A task is waiting for your answer"), run.title);
       // Interrupted and cancelled are the owner's own doing (or the app closing), so they are not news.
-      if (run.status === "failed") this.#send("Praca wymaga Twojej uwagi", run.title);
+      if (run.status === "failed") this.#send(tr("Praca wymaga Twojej uwagi", "A task needs your attention"), run.title);
     }
   }
 
@@ -61,21 +70,7 @@ export class Alerts {
   onRunSettled(runId: string, stopped = false): void {
     const found = this.#services.uow.run((tx) => ({ run: tx.runs.get(runId), review: tx.runPlans.get(runId)?.review?.state }));
     if (found.run?.status !== "completed" || !this.#runs.delete(runId)) return;
-    this.#send(stopped || found.review === "gaps" || found.review === "error" ? "Praca wymaga Twojej uwagi" : "Praca zakończona", found.run.title);
-  }
-
-  /** Only tasks the owner ordered: a job linked to a run was that run's helper (until ADR-076). */
-  onJobChanged(jobId: string): void {
-    const found = this.#services.uow.run((tx) => {
-      const job = tx.jobs.get(jobId);
-      return job && !tx.runHelpers.ofJob(jobId) ? job : null;
-    });
-    if (!found) return;
-    if (openJob.has(found.status)) this.#jobs.add(jobId);
-    else if (this.#jobs.delete(jobId)) {
-      if (found.status === "completed") this.#send("Zadanie gotowe", found.title);
-      else if (found.status === "failed" || found.status === "awaiting_claude") this.#send("Zadanie czeka na Twoją decyzję", found.title);
-    }
+    this.#send(stopped || found.review === "gaps" || found.review === "error" ? tr("Praca wymaga Twojej uwagi", "A task needs your attention") : tr("Praca zakończona", "Task finished"), found.run.title);
   }
 
   #send(title: string, body: string): void {

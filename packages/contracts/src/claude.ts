@@ -10,7 +10,7 @@ const timestamp = z.number().int().nonnegative();
 export const runStatuses = ["queued", "starting", "running", "awaiting_approval", "completed", "failed", "interrupted", "cancelled"] as const;
 export const runStatusSchema = z.enum(runStatuses);
 export type RunStatus = z.infer<typeof runStatusSchema>;
-/** Statuses in which a Claude process exists. At most one run is in one of them (ADR-024). */
+/** Statuses in which a Claude process exists. At most `maxParallelRuns` runs are in one of them (ADR-109). */
 export const activeRunStatuses = ["starting", "running", "awaiting_approval"] as const satisfies readonly RunStatus[];
 
 export const runFailureCodes = [
@@ -30,6 +30,8 @@ export const claudeModelSchema = z.enum(claudeModels);
 export type ClaudeModel = z.infer<typeof claudeModelSchema>;
 
 export const maxPromptChars = 200_000;
+export const pastedImageTypes = ["png", "jpeg", "gif", "webp"] as const;
+export const maxPastedBytes = 15_000_000;
 
 export const planStepSchema = z.object({ title: z.string().max(300), status: z.enum(["pending", "in_progress", "done"]) });
 /** An open task of the plan the owner can pick when the order named none. */
@@ -39,11 +41,19 @@ export type OfferedTask = z.infer<typeof offeredTaskSchema>;
 /** Tasks of the plan done one after another without a click: how many are still to start, and how many are behind (ADR-094). */
 export const seriesSchema = z.object({ left: z.number().int().min(0).max(20), done: z.number().int().min(0).max(20) });
 export type Series = z.infer<typeof seriesSchema>;
+/** Never starts with "-", so git cannot take it for an option. */
+export const branchNameSchema = z.string().trim().min(1).max(200).regex(/^[^\s\-~^:?*[\\][^\s~^:?*[\\]*$/);
+
+export const designStageSchema = z.enum(["rules", "mockups", "code"]);
+export type DesignStage = z.infer<typeof designStageSchema>;
+
 export const runPlanSchema = z.object({
   summary: z.string().max(1_000), steps: z.array(planStepSchema).max(20), plugins: z.array(z.string().max(200)).max(100),
   /** The plan's id of the task this run does, whatever its title says. */
   task: z.string().max(100).optional(),
-  delivery: z.enum(["merged", "pushed"]).optional(),
+  /** Repository path to the branch this run starts from and goes to, where it is not the repository's usual one. */
+  targets: z.record(z.string().max(500), branchNameSchema).optional(),
+  delivery: z.enum(["merged", "pushed", "pr"]).optional(),
   /** The last turn left changes in the copy. */
   changed: z.boolean().optional(),
   /** The task carries text from outside (a CI log): ask as in the careful mode whatever the setting says. */
@@ -52,6 +62,8 @@ export const runPlanSchema = z.object({
   verification: z.enum(["passed", "failed"]).optional(),
   /** What another Claude made of the last turn; absent when it changed nothing or the check is off. */
   review: reviewSchema.optional(),
+  /** The last answer ends with a question to the owner: the run waits for them, whatever its status says. */
+  question: z.string().max(500).optional(),
   /** Set while the task waits for the owner before it starts. `model` is only in runs from before ADR-076. */
   ask: z.object({ question: z.string().max(500).nullable(), model: z.enum(claudeModels).nullable(), tasks: z.array(offeredTaskSchema).max(30).optional(),
     /** Set when Haiku made the proposal: what it took the order for, and how many of the first tasks it proposes. */
@@ -61,10 +73,17 @@ export const runPlanSchema = z.object({
   /** The owner's answer settles what the task is, so its plugins are chosen after it. */
   pluginsDue: z.boolean().optional(),
   series: seriesSchema.optional(),
+  /** The order is a review or an audit: another Claude does it once more, without seeing the first answer. */
+  audit: z.enum(["due", "done"]).optional(),
+  /** Work on the look goes through two yeses of the owner; no code can be written before "code". */
+  design: designStageSchema.optional(),
   /** Only the series is known yet; the order still has to be prepared. */
   prepareDue: z.boolean().optional(),
   /** How many times in a row the app let the run go on after the step limit of one turn. */
   continued: z.number().int().positive().optional(),
+  /** The run that started this one with `start_task`; it gets this run's report once. */
+  parent: z.string().max(64).optional(),
+  reported: z.boolean().optional(),
 });
 export type PlanStep = z.infer<typeof planStepSchema>;
 export type RunPlan = z.infer<typeof runPlanSchema>;
@@ -90,7 +109,22 @@ export interface TaskBrief {
 export function reportOf(messages: readonly { kind: string; text: string }[]): { commit: string | null; unchecked: string | null; state: string | null } {
   const last = messages.findLast((m) => m.kind === "assistant")?.text.replace(/\*\*|`/g, "") ?? "";
   const line = (label: string) => new RegExp(`^\\s*${label}:\\s*(.+)$`, "m").exec(last)?.[1]?.trim() || null;
-  return { commit: line("Commit")?.slice(0, 100) ?? null, unchecked: line("Niesprawdzone"), state: line("Stan") };
+  // What was not checked may also be a list under its label.
+  const list = /^\s*Niesprawdzone:[ \t]*((?:\n\s*[-*•]\s.*)+)/m.exec(last)?.[1]?.trim();
+  return { commit: line("Commit")?.slice(0, 100) ?? null, unchecked: list ?? line("Niesprawdzone"), state: line("Stan") };
+}
+
+/**
+ * The question the agent's last answer leaves to the owner, or null. A line "Pytanie:" or "Stan: decyzja" always counts.
+ * A last line that ends with "?" counts only with `guess`, which the caller sets for a turn that changed no files: after finished work it is often just an offer.
+ */
+export function questionOf(report: string, guess: boolean): string | null {
+  const said = reportOf([{ kind: "assistant", text: report }]);
+  const line = (label: string) => new RegExp(`^\\s*${label}:\\s*(.+)$`, "m").exec(report.replace(/\*\*|`/g, ""))?.[1]?.trim() || null;
+  const decision = /^decyzja\s*[—–-]?\s*(.*)$/.exec(said.state ?? "")?.[1];
+  const last = report.trim().split("\n").findLast((l) => l.trim() !== "" && !/^\s*(Commit|Niesprawdzone|Stan):/.test(l))?.replace(/\*\*|`/g, "").trim() ?? "";
+  const found = line("Pytanie") ?? (decision !== undefined ? decision || "decyzja" : null) ?? (guess && last.endsWith("?") ? last : null);
+  return found?.slice(0, 500) ?? null;
 }
 
 export const runSummarySchema = z.object({
@@ -188,6 +222,10 @@ export const submitRunSchema = z.strictObject({
   plan: runPlanSchema.extend({ title: z.string().max(120) }).optional(),
   careful: z.boolean().optional(),
   series: seriesSchema.optional(),
+  /** Left out: ordinary work. */
+  kind: z.enum(["audit", "design"]).optional(),
+  /** Local branch to start from and merge into; left out, the repository's usual one. */
+  target: branchNameSchema.optional(),
 });
 export type SubmitRun = z.input<typeof submitRunSchema>;
 
@@ -232,6 +270,14 @@ export type ClaudeStatus = z.infer<typeof claudeStatusSchema>;
 export const screenshotSchema = z.object({ at: timestamp, tool: z.enum(["browser", "ios_simulator"]), text: z.string(), png: z.string() });
 export type Screenshot = z.infer<typeof screenshotSchema>;
 
+/** A file the agent hands over as the result of its work. Each call of `show_result` is one version. */
+export const taskResultSchema = z.object({ at: timestamp, title: z.string(), name: z.string(), kind: z.enum(["video", "audio", "image", "text"]), type: z.string(), size: z.number().int() });
+export type TaskResult = z.infer<typeof taskResultSchema>;
+/** How many tasks work at the same time (ADR-109); the rest wait in the queue. */
+export const maxParallelRuns = 4;
+/** How many tasks one task may start. */
+export const maxStartedTasks = 4;
+
 export const previewSourceSchema = z.enum(["ios", "browser"]);
 export type PreviewSource = z.infer<typeof previewSourceSchema>;
 /** One picture of the live preview; `image` (base64 JPEG) is null when nothing changed. */
@@ -258,6 +304,9 @@ export type RunContext = z.infer<typeof runContextSchema>;
 /** Turns of the last seven days, summed per project and model. */
 export const usageRowSchema = z.object({ project: z.string(), model: claudeModelSchema, turns: z.number().int(), inputTokens: z.number().int(), outputTokens: z.number().int(), workMs: z.number().int() });
 export type UsageRow = z.infer<typeof usageRowSchema>;
+/** Tokens of one local day, `YYYY-MM-DD`; a day without turns is absent. */
+export const usageDaySchema = z.object({ day: z.string(), tokens: z.number().int() });
+export type UsageDay = z.infer<typeof usageDaySchema>;
 
 /** What happened when the owner asked to take a run's changes into the repository (ADR-031). */
 export const integrationSchema = z.object({
@@ -268,6 +317,8 @@ export const integrationSchema = z.object({
   target: z.string().nullable(),
   /** Why it did not merge, or a note such as "already merged"; plain language. */
   reason: z.string().nullable(),
+  /** The pull request that holds the changes, when the repository delivers by pull request. */
+  pr: z.string().optional(),
   /** The tests run first; the merge follows by itself and is written in the run. */
   checking: z.literal(true).optional(),
 });

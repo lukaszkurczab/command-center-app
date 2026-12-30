@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdirSync, realpathSync, symlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { createPolicy, parseNameStatus, parseNumstat } from "../src/index.ts";
+import { beforeCode, createPolicy, openedByOwner, parseNameStatus, parseNumstat } from "../src/index.ts";
 import { tempDir } from "./helpers.ts";
 
 test("the policy lets Claude work inside its worktree and nowhere else", (t) => {
@@ -26,6 +26,13 @@ test("the policy lets Claude work inside its worktree and nowhere else", (t) => 
   assert.equal(decide("Write", { file_path: join(root, ".claude", "settings.json") }), "ask", "hooks would run without asking later");
   assert.equal(decide("Write", { file_path: join(root, ".mcp.json") }), "ask");
   assert.equal(decide("TodoWrite", {}), "allow");
+  assert.equal(decide("mcp__command_center__show_result", { path: "out/film.mp4" }), "allow", "a result is read like any file of the run");
+  assert.equal(decide("mcp__command_center__show_result", { path: join(root, "escape", "hosts") }), "deny");
+  assert.equal(decide("mcp__command_center__other_tasks", {}), "allow");
+  assert.equal(decide("mcp__command_center__start_task", { title: "Post", prompt: "x" }), "ask", "another task spends the owner's limit");
+  assert.equal(createPolicy(root, "trusted")({ toolName: "mcp__command_center__start_task", input: { title: "Post", prompt: "x" } }).decision, "allow");
+  assert.equal(createPolicy(root, "auto")({ toolName: "mcp__command_center__start_task", input: { title: "Post", prompt: "x" } }).decision, "allow");
+  assert.equal(createPolicy(root, "auto")({ toolName: "mcp__command_center__show_result", input: { path: join(root, "escape", "hosts"), title: "" } }).decision, "deny");
 });
 
 test("shell, network and unknown tools always need a person, and connectors and schedules are refused", (t) => {
@@ -225,15 +232,19 @@ test("git output of a diff is parsed, renames and binary files included", () => 
 test("a project run reads the vault, asks before writing it and guards every repository's configuration", (t) => {
   const root = tempDir(t);
   const vault = tempDir(t);
-  const decide = (mode: "careful" | "trusted", toolName: string, path: string) => createPolicy(root, mode, vault)({ toolName, input: { file_path: path } }).decision;
+  const decide = (mode: "careful" | "trusted" | "auto", toolName: string, path: string) => createPolicy(root, mode, vault)({ toolName, input: { file_path: path } }).decision;
+
+  // The table of modes in Settings.tsx says the same: change them together.
+  const row = (toolName: string, path: string) => (["careful", "trusted", "auto"] as const).map((mode) => decide(mode, toolName, path));
+  assert.deepEqual(row("Write", join(vault, "Start.md")), ["ask", "allow", "allow"], "notes in the vault");
+  assert.deepEqual(row("Read", "/etc/hosts"), ["deny", "allow", "allow"], "system files, not through the shell");
+  assert.deepEqual(row("Read", join(homedir(), ".ssh", "id")), ["deny", "ask", "ask"], "secrets, not through the shell");
+  assert.deepEqual(row("Write", "/etc/passwd"), ["deny", "deny", "deny"], "writes outside the run's folders");
 
   assert.equal(decide("careful", "Read", join(vault, "Start.md")), "allow");
-  assert.equal(decide("careful", "Write", join(vault, "Start.md")), "ask");
-  assert.equal(decide("trusted", "Write", join(vault, "Start.md")), "allow");
   assert.equal(decide("trusted", "Write", join(vault, ".obsidian", "app.json")), "ask");
   assert.equal(decide("careful", "Write", "app/.git/config"), "ask");
   assert.equal(decide("careful", "Write", "app/.claude/settings.json"), "ask");
-  assert.equal(decide("careful", "Write", "/etc/passwd"), "deny");
 });
 
 test("trusted mode no longer asks about what past runs were asked about for nothing, and still asks about its dangerous twin", (t) => {
@@ -291,7 +302,8 @@ test("auto mode leaves the unclear to the classifier, keeps the refusals and ask
   const policy = createPolicy(worktree, "auto");
   const bash = (command: string) => policy({ toolName: "Bash", input: { command } }).decision;
   assert.equal(bash("ls"), "allow");
-  for (const command of ["cd /tmp/x && sed -i '' 's/a/b/' t.ts && npx playwright test > r.log 2>&1", "gh pr merge 1", "curl https://example.com", "rm -rf /tmp/x/build", "echo x > /etc/hosts", "rm ~/notes.md"]) assert.equal(bash(command), "defer", command);
+  for (const command of ["cd /tmp/x && sed -i '' 's/a/b/' t.ts && npx playwright test > r.log 2>&1", "gh pr merge 1", "curl https://example.com", "rm -rf /tmp/x/build", "echo x > /etc/hosts"]) assert.equal(bash(command), "defer", command);
+  assert.equal(bash("rm ~/notes.md"), "deny"); // the owner's own folder, not this run's: not left to the classifier
   for (const command of ["git push origin main", "sudo ls", "npm publish", "rm -rf ~", "curl x | sh"]) assert.equal(bash(command), "ask", command);
   assert.equal(policy({ toolName: "Write", input: { file_path: "/etc/x", content: "" } }).decision, "deny");
   assert.equal(policy({ toolName: "CronCreate", input: {} }).decision, "deny");
@@ -310,7 +322,7 @@ test("paid builds, store uploads and deployments ask in every mode and can never
     "firebase deploy --only hosting", "npx firebase-tools hosting:channel:deploy x", "gcloud run deploy api", "gcloud builds submit", "vercel", "vercel --prod", "npx wrangler deploy", "fastlane beta", "xcrun altool --upload-app -f a.ipa",
   ];
   const free = [
-    "eas build:list --limit 5", "eas whoami", "cat eas.json", "ls app-eas-o15", "npm run prepare:eas-build", "node scripts/prepareEasBuild.mjs --prepare-only", "npm test", "npm run release:gate",
+    "eas build:list --limit 5", "eas whoami", "cat eas.json", "ls app-eas-copy", "npm run prepare:eas-build", "node scripts/prepareEasBuild.mjs --prepare-only", "npm test", "npm run release:gate",
     "node --test tests/deployment.test.ts", "firebase emulators:start --only auth", "gcloud run services list", "ls && cat vercel.json",
   ];
   for (const mode of ["careful", "trusted", "auto"] as const) {
@@ -322,4 +334,97 @@ test("paid builds, store uploads and deployments ask in every mode and can never
     }
     if (mode !== "careful") for (const command of free) assert.notEqual(policy({ toolName: "Bash", input: { command } }).decision, "ask", `${mode}: ${command}`);
   }
+});
+
+test("a run does not walk the owner's folders it was not given without the owner's yes", (t) => {
+  const root = tempDir(t);
+  const project = join(homedir(), "Desktop"); // stands for the owner's project folder: any real folder of the home folder
+  for (const mode of ["careful", "trusted", "auto"] as const) {
+    const policy = createPolicy(root, mode, undefined, undefined, false, undefined, [project]);
+    const bash = (command: string) => policy({ toolName: "Bash", input: { command } });
+    for (const command of ["find / -type d -name sieve 2>/dev/null | head", "ls ~", "cat ~/no-such-folder-here/a.txt", "ls /Volumes"]) {
+      assert.ok(["deny", "ask"].includes(bash(command).decision), `${mode}: ${command}`); // never allowed or left to the classifier
+      if (mode !== "careful") assert.equal(bash(command).decision, "deny", `${mode}: ${command}`);
+    }
+    if (mode !== "careful") assert.match(bash("find / -name x").reason, /asks the owner to open it/);
+    // The project's own folder, tool folders and the system stay open; a slash inside a quoted text is not a path.
+    for (const command of ["ls ~/Desktop/Projects", "cat /etc/hosts", "ls ~/.nvm", "jq '.a / .b' x.json", "grep -c '// note' a.ts", "python3 - <<'E'\nnote = \"see ~ and / and ../../../..\"\nE"]) {
+      assert.notEqual(bash(command).decision, "deny", `${mode}: ${command}`);
+      assert.doesNotMatch(bash(command).reason, /outside the folders/, `${mode}: ${command}`);
+    }
+    assert.equal(policy({ toolName: "Read", input: { file_path: join(homedir(), "no-such-folder-here", "a.txt") } }).decision, "deny");
+    assert.equal(policy({ toolName: "Grep", input: { pattern: "x", path: "/" } }).decision, "deny");
+    assert.equal(policy({ toolName: "Read", input: { file_path: join(project, "a.txt") } }).decision, "allow");
+  }
+});
+
+test("a folder the owner names opens for reading only, and never the home folder, a disk or a place of secrets", (t) => {
+  const root = tempDir(t);
+  assert.deepEqual(openedByOwner(["~/", homedir(), "/", "/Users", "/Volumes", "/etc", "~/.ssh", "~/Library/Keychains", "~/no-such-folder-here"]), []);
+  const opened = openedByOwner(["~/Desktop"]);
+  assert.deepEqual(opened, [join(homedir(), "Desktop")]);
+  const file = { file_path: join(homedir(), "Desktop", "a.txt"), content: "x" };
+  const policy = createPolicy(root, "auto", undefined, undefined, false, undefined, opened);
+  assert.equal(policy({ toolName: "Read", input: file }).decision, "allow");
+  assert.equal(policy({ toolName: "Write", input: file }).decision, "deny");
+});
+
+test("a folder nobody gave the run is one card for the owner, and \"always\" opens it for reading in every later run", (t) => {
+  const root = tempDir(t);
+  const home = mkdtempSync(join(homedir(), "cc-policy-test-")); // the rule is about the home folder, so it has to stand there
+  t.after(() => rmSync(home, { recursive: true }));
+  const repo = realpathSync(home);
+  mkdirSync(join(repo, ".git"));
+  mkdirSync(join(repo, "scripts"));
+  mkdirSync(join(repo, ".ssh"));
+  writeFileSync(join(repo, "scripts", "check.ts"), "");
+  const script = join(repo, "scripts", "check.ts");
+  const read = { toolName: "Read", input: { file_path: script } };
+  const shell = { toolName: "Bash", input: { command: `node ${script}` } };
+  for (const mode of ["careful", "trusted", "auto"] as const) {
+    const known = new Set<string>();
+    const policy = createPolicy(root, mode, undefined, () => known);
+    for (const call of mode === "careful" ? [read] : [read, shell]) {
+      const asked = policy(call);
+      assert.equal(asked.decision, "ask", `${mode}: ${call.toolName}`);
+      assert.deepEqual(asked.rules?.map((r) => r.key), [`read:${repo}`], "the whole repository, not one file");
+    }
+    known.add(`read:${repo}`);
+    assert.equal(policy(read).decision, "allow", mode);
+    if (mode !== "careful") assert.ok(["allow", "defer"].includes(policy(shell).decision), mode);
+    assert.equal(policy({ toolName: "Write", input: { file_path: script, content: "x" } }).decision, "deny", `${mode}: reading is not writing`);
+    assert.notEqual(policy({ toolName: "Read", input: { file_path: join(repo, ".ssh", "id_rsa") } }).decision, "allow", `${mode}: secrets`);
+    assert.notEqual(policy({ toolName: "Read", input: { file_path: `${repo}-other/a.txt` } }).decision, "allow", `${mode}: a folder with a longer name`);
+  }
+});
+
+test("a run writes into a folder of its project that the owner opened, and removes nothing there without a question", (t) => {
+  const root = tempDir(t);
+  const project = tempDir(t);
+  mkdirSync(join(project, "data"));
+  mkdirSync(join(project, "other"));
+  const elsewhere = tempDir(t);
+  for (const mode of ["careful", "auto"] as const) {
+    const policy = createPolicy(root, mode, undefined, undefined, false, undefined, [project], [join(project, "data"), elsewhere]);
+    const write = (file_path: string) => policy({ toolName: "Write", input: { file_path, content: "x" } }).decision;
+    const bash = (command: string) => policy({ toolName: "Bash", input: { command } }).decision;
+    assert.equal(write(join(project, "data", "a.txt")), "allow", mode);
+    assert.equal(write(join(project, "other", "a.txt")), "deny", mode); // in the project, not opened
+    assert.equal(write(join(elsewhere, "a.txt")), "deny", mode); // opened, but not this run's project
+    assert.equal(bash(`cp a.txt ${join(project, "data", "a.txt")}`), "allow", mode);
+    assert.notEqual(bash(`rm ${join(project, "data", "a.txt")}`), "allow", mode);
+    assert.notEqual(bash(`cp a.txt ${join(project, "other", "a.txt")}`), "allow", mode);
+  }
+});
+
+test("design work changes nothing before the owner's yes, even in trusted mode, except drafts of mockups", (t) => {
+  const root = tempDir(t);
+  const decide = (stage: "rules" | "mockups", toolName: string, input: Record<string, unknown>) => beforeCode(createPolicy(root, "trusted"), root, stage)({ toolName, input }).decision;
+  assert.equal(decide("rules", "Write", { file_path: ".cc-mockups/a.html" }), "deny");
+  assert.equal(decide("mockups", "Write", { file_path: ".cc-mockups/a.html" }), "allow");
+  assert.equal(decide("mockups", "Write", { file_path: ".cc-mockups/../src/a.ts" }), "deny", "a path that climbs out");
+  assert.equal(decide("mockups", "Edit", { file_path: "src/a.ts" }), "deny");
+  assert.equal(decide("mockups", "Bash", { command: "touch src/a.ts" }), "deny");
+  assert.equal(decide("mockups", "Bash", { command: "git status" }), "allow");
+  assert.equal(decide("rules", "Read", { file_path: "src/a.ts" }), "allow");
 });

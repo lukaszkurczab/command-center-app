@@ -7,6 +7,8 @@ export interface StoredEvent extends Omit<CalendarEvent, "category"> {
 }
 export interface CalendarStore {
   blocks(from: number, to: number): TimeBlock[];
+  /** Reminders not ticked off, the earliest first. */
+  reminders(): TimeBlock[];
   block(id: string): TimeBlock | null;
   saveBlock(block: TimeBlock, now: number): void;
   deleteBlock(id: string): void;

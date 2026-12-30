@@ -5,14 +5,21 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import type { TestContext } from "node:test";
-import { killQuietly, waitFor } from "./processes.ts";
+import { killQuietly, waitFor, waitForExit } from "./processes.ts";
 
 const binary = process.env["COMMAND_CENTER_RUNTIME"];
 const command = binary ? [resolve(binary)] : [process.execPath, "--disable-warning=ExperimentalWarning", resolve("apps/runtime/src/main.ts")];
 
+// after-hooks run in the order they were added and one that throws skips the rest: kill before removing the directory.
+const started: number[] = [];
+
 export function dataDir(t: TestContext): string {
   const directory = mkdtempSync(join(tmpdir(), "cc-runtime-"));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  t.after(async () => {
+    started.forEach(killQuietly);
+    await waitForExit(started.splice(0));
+    rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
   return directory;
 }
 
@@ -21,6 +28,7 @@ export async function start(t: TestContext, directory: string, awaited = "runtim
   const host = spawn(process.execPath, [resolve("tests/support/fake-host.ts"), ...command, "--data-dir", directory], {
     env: { ...process.env, COMMAND_CENTER_TEST_HOOKS: "1", COMMAND_CENTER_TEST_OLLAMA_PORT: "1", ...env }, stdio: ["pipe", "pipe", "pipe"],
   });
+  started.push(host.pid!);
   const messages: any[] = [];
   let log = "";
   host.stderr.on("data", (d) => (log += d));
@@ -39,6 +47,7 @@ export async function start(t: TestContext, directory: string, awaited = "runtim
   };
   const note = await waitFor(awaited, () => messages.find((m) => m.method === awaited)).catch((e) => { throw new Error(`${e.message}\n${log}`); });
   const pid: number = note.params.pid;
+  if (pid) started.push(pid);
   t.after(() => { killQuietly(host.pid!); if (pid) killQuietly(pid); });
   const child = async () => {
     const c: { pid: number; grandchild: number } = await call("test.spawnChild");

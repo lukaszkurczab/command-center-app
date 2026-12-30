@@ -1,14 +1,14 @@
 import {
-  emptyWorkflow, resolveStages, type SaveStage, type StageId, stageSchemas, type TryStage, type Trial, type WorkflowConfig, type WorkflowStages, type WorkflowState,
+  emptyWorkflow, resolveStages, type SaveStage, type StageId, stageSchemas, type TryStage, type Trial, type WorkflowConfig, type WorkflowStages, type WorkflowState, tr,
 } from "@command-center/contracts";
 import { type PrepareSources, prepareTask } from "../claude/prepare.ts";
 import { AppError } from "../errors.ts";
 import type { Services, Transaction } from "../ports.ts";
 
 const shownVersions = 50;
-const stageNames: Record<StageId, string> = {
-  recognize: "Rozpoznanie zadania", model: "Model", instructions: "Instrukcje dla Claude’a", plugins: "Pluginy", title: "Tytuł", check: "Sprawdzenie wyniku",
-};
+const stageNames = (): Record<StageId, string> => ({
+  recognize: tr("Rozpoznanie zadania", "Task recognition"), model: "Model", instructions: tr("Instrukcje dla Claude’a", "Instructions for Claude"), plugins: tr("Pluginy", "Plugins"), title: tr("Tytuł", "Title"), check: tr("Sprawdzenie wyniku", "Result check"),
+});
 
 /** The course of a run as data (ADR-077). It lives in the app's database, which the agent cannot write to. */
 export class WorkflowService {
@@ -29,7 +29,7 @@ export class WorkflowService {
   save({ project, stage, settings, basedOn }: SaveStage): WorkflowState {
     return this.#services.uow.run((tx) => {
       const config = withStage(this.#current(tx, basedOn), project, stage, settings);
-      return this.#insert(tx, config, `${stageNames[stage]}${project ? ` (${project})` : ""}: ${settings ? "zmiana" : "usunięte zmiany"}`);
+      return this.#insert(tx, config, `${stageNames()[stage]}${project ? ` (${project})` : ""}: ${settings ? tr("zmiana", "change") : tr("usunięte zmiany", "changes removed")}`);
     });
   }
 
@@ -39,7 +39,7 @@ export class WorkflowService {
       this.#current(tx, basedOn);
       const config = version === 0 ? emptyWorkflow : tx.workflow.get(version)?.config;
       if (!config) throw new AppError("NOT_FOUND", "No such version", { version });
-      return this.#insert(tx, config, version === 0 ? "Przywrócone ustawienia domyślne" : `Przywrócona wersja ${version}`);
+      return this.#insert(tx, config, version === 0 ? tr("Przywrócone ustawienia domyślne", "Default settings restored") : tr(`Przywrócona wersja ${version}`, `Version ${version} restored`));
     });
   }
 
@@ -94,9 +94,9 @@ export async function tryStage(config: WorkflowConfig, { project, stage, setting
       const { stages } = resolveStages(tried, past.project);
       const brief = await prepareTask(past.order, past.sources, stages);
       if (brief && brief.problems.length > 0) return brief.problems[0]!;
-      if (stage === "plugins") return brief?.plugins.join(", ") || "bez pluginów";
-      if (stage === "title") return brief?.title ?? "początek polecenia";
-      return brief?.task ? `zadanie ${brief.task}` : brief?.open ? "Claude wybiera z planu" : "idzie tak, jak napisane";
+      if (stage === "plugins") return brief?.plugins.join(", ") || tr("bez pluginów", "no plugins");
+      if (stage === "title") return brief?.title ?? tr("początek polecenia", "start of the prompt");
+      return brief?.task ? tr(`zadanie ${brief.task}`, `task ${brief.task}`) : brief?.open ? tr("Claude wybiera z planu", "Claude picks from the plan") : tr("idzie tak, jak napisane", "goes as written");
     };
     trials.push({ order: past.order.slice(0, 200), project: past.project, now: await outcome(config), tried: await outcome(changed) });
   }

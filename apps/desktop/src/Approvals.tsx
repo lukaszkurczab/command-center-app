@@ -1,3 +1,4 @@
+import { tr } from "@command-center/contracts";
 import type { Approval, RunSummary } from "@command-center/contracts";
 import { useCallback, useEffect, useState } from "react";
 import { call, onRuntimeNotification } from "./api.ts";
@@ -29,7 +30,7 @@ export function approvalCounts(approvals: Approval[]): Map<string, number> {
 
 export function ApprovalCount({ count }: { count: number | undefined }) {
   if (!count) return null;
-  return <span className="need-count" aria-label={`Czekające zgody: ${count}`} title={`Czekające zgody: ${count}`}>{count}</span>;
+  return <span className="need-count" aria-label={tr(`Czekające zgody: ${count}`, `Waiting approvals: ${count}`)} title={tr(`Czekające zgody: ${count}`, `Waiting approvals: ${count}`)}>{count}</span>;
 }
 
 /** The questions of one task, answered inside it. */
@@ -39,26 +40,26 @@ export function ApprovalCards({ runId, pending }: { runId: string; pending: Pend
   if (approvals.length === 0 && !error) return null;
   const decide = (id: string, decision: "approve" | "reject" | "always") => void run(() => call("approvals.decide", { id, decision }).then(pending.load));
   return (
-    <section className="approvals" aria-label="Zgody do decyzji" role="region">
+    <section className="approvals" aria-label={tr("Zgody do decyzji", "Approvals to decide")} role="region">
       <ul className="plain">
         {approvals.map((approval) => (
           <li key={approval.id} data-risk={approval.risk}>
             <div className="ask">
               <div className="ask-text">
-                <strong className="ask-title">Claude pyta o zgodę <span className="chip" data-tone={approval.risk === "low" || approval.risk === "medium" ? "wait" : "bad"}>{riskText[approval.risk]}</span></strong>
+                <strong className="ask-title">{tr("Claude pyta o zgodę ", "Claude is asking for approval ")}<span className="chip" data-tone={approval.risk === "low" || approval.risk === "medium" ? "wait" : "bad"}>{riskText[approval.risk]}</span></strong>
                 <div className="ask-what" title={approval.description}>{approval.description}</div>
-                {approval.alwaysLabel && <div className="hint">„Zawsze” obejmie: {approval.alwaysLabel}</div>}
-                <div className="hint">Wygasa za {formatRemaining(approval.expiresAt - pending.now)}; bez odpowiedzi akcja się nie wykona.</div>
+                {approval.alwaysLabel && <div className="hint">{tr("„Zawsze” obejmie: ", "“Always” will cover: ")}{approval.alwaysLabel}</div>}
+                <div className="hint">{tr("Wygasa za ", "Expires in ")}{formatRemaining(approval.expiresAt - pending.now)}{tr("; bez odpowiedzi akcja się nie wykona.", "; without an answer the action will not run.")}</div>
               </div>
               <div className="buttons">
-                <button type="button" className="primary" disabled={busy} onClick={() => decide(approval.id, "approve")}>Zezwól</button>
+                <button type="button" className="primary" disabled={busy} onClick={() => decide(approval.id, "approve")}>{tr("Zezwól", "Allow")}</button>
                 {approval.alwaysLabel && (
-                  <button type="button" disabled={busy} title={`Nie pytaj więcej: ${approval.alwaysLabel}. Cofniesz w Ustawieniach.`} onClick={() => decide(approval.id, "always")}>Pozwalaj zawsze</button>
+                  <button type="button" disabled={busy} title={tr(`Nie pytaj więcej: ${approval.alwaysLabel}. Cofniesz w Ustawieniach.`, `Don't ask again: ${approval.alwaysLabel}. You can undo this in Settings.`)} onClick={() => decide(approval.id, "always")}>{tr("Pozwalaj zawsze", "Always allow")}</button>
                 )}
-                <button type="button" disabled={busy} onClick={() => decide(approval.id, "reject")}>Odrzuć</button>
+                <button type="button" disabled={busy} onClick={() => decide(approval.id, "reject")}>{tr("Odrzuć", "Reject")}</button>
               </div>
             </div>
-            <details><summary>Dokładne polecenie</summary><pre><code>{approval.inputPreview}</code></pre></details>
+            <details><summary>{tr("Dokładne polecenie", "Exact command")}</summary><pre><code>{approval.inputPreview}</code></pre></details>
           </li>
         ))}
       </ul>
@@ -71,12 +72,12 @@ export function ApprovalCards({ runId, pending }: { runId: string; pending: Pend
 export function ApprovalNotes({ pending, runs, shown, onOpen }: { pending: Pending; runs: RunSummary[] | null; shown: string | null; onOpen: (runId: string) => void }) {
   const waiting = [...approvalCounts(pending.approvals)].filter(([runId]) => runId !== shown);
   if (waiting.length === 0 && !pending.error) return null;
-  const titleOf = (id: string) => runs?.find((r) => r.id === id)?.title ?? "Zadanie";
+  const titleOf = (id: string) => runs?.find((r) => r.id === id)?.title ?? tr("Zadanie", "Task");
   return (
     <div className="approval-notes" role="status">
-      {waiting.length > 0 && <strong>Claude czeka na Twoją zgodę</strong>}
+      {waiting.length > 0 && <strong>{tr("Claude czeka na Twoją zgodę", "Claude is waiting for your approval")}</strong>}
       {waiting.map(([runId, count]) => (
-        <button type="button" key={runId} title={`Otwórz: ${titleOf(runId)}`} onClick={() => onOpen(runId)}>
+        <button type="button" key={runId} title={tr(`Otwórz: ${titleOf(runId)}`, `Open: ${titleOf(runId)}`)} onClick={() => onOpen(runId)}>
           <span className="approval-task">{titleOf(runId)}</span>
           <ApprovalCount count={count} />
         </button>

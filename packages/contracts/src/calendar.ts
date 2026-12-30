@@ -11,6 +11,8 @@ export const timeBlockSchema = z.object({
   published: z.object({ calendarId: z.string(), eventId: z.string(), etag: z.string() }).nullable(),
   /** The event in the calendar no longer matches the block; the owner chooses which side wins. */
   conflict: z.object({ title: z.string(), startAt: z.number().int(), endAt: z.number().int(), deleted: z.boolean() }).nullable(),
+  /** Set when the block is a reminder: its start is when the owner is told, and it stays open until they tick it off. */
+  reminder: z.object({ doneAt: z.number().int().nullable(), notifiedAt: z.number().int().nullable() }).nullable(),
 });
 export type TimeBlock = z.infer<typeof timeBlockSchema>;
 
@@ -20,6 +22,8 @@ export const blockInputSchema = z.strictObject({
   category: blockCategorySchema,
   startAt: z.number().int(), endAt: z.number().int(),
   tz: z.string().min(1).max(64),
+  /** Read only when the block is created; a reminder stays one. */
+  reminder: z.boolean().optional(),
 }).refine((b) => b.endAt > b.startAt && b.endAt - b.startAt <= 24 * 3_600_000, "A block ends after it starts and lasts at most a day");
 export type BlockInput = z.input<typeof blockInputSchema>;
 
@@ -38,8 +42,8 @@ export const calendarSourceSchema = z.object({
 export type CalendarSource = z.infer<typeof calendarSourceSchema>;
 
 export const calendarStateSchema = z.object({
-  /** Whether macOS lets the app see the calendar. */
-  access: z.enum(["granted", "denied", "notDetermined", "unavailable"]),
+  /** Whether macOS lets the app see the calendar; `unknown` until it is asked for the first time after a start. */
+  access: z.enum(["unknown", "granted", "denied", "notDetermined", "unavailable"]),
   calendars: z.array(calendarSourceSchema),
   error: z.string().nullable(),
 });

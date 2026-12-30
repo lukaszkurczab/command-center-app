@@ -70,6 +70,9 @@ test("a question in other words than the note finds it by meaning, only when ask
   const found = await reader.search("apka o jedzeniu", undefined, 5, true);
   assert.deepEqual(found.map((n) => n.title), ["Aplikacja żywieniowa", "Przepisy", "Ogród"]);
   assert.match(found[0]!.snippet, /^Zakres Licznik kalorii/); // shown from the section that means it
+  const [passage] = await reader.passages("apka o jedzeniu", "A", 1); // the whole section, not a line of it, and nothing before it
+  assert.deepEqual(passage, { path: "A/Aplikacja żywieniowa.md", title: "Aplikacja żywieniowa", vault: "A", text: "## Zakres\nLicznik kalorii i posiłków na cały tydzień." });
+  assert.deepEqual(await reader.passages("apka o jedzeniu", "../A"), []);
   assert.deepEqual(await titles("apka o jedzeniu", "B"), ["Przepisy"]); // stays inside the vault asked for
   assert.deepEqual((await titles("Co sadzimy w maju i gdzie jest jedzenie?"))[0], "Ogród"); // words and meaning agree: first
 
@@ -79,12 +82,29 @@ test("a question in other words than the note finds it by meaning, only when ask
   const again = new KnowledgeReader({ vaults, vectors: new NoteVectors(file, embed) });
   await again.search("apka o jedzeniu", undefined, 5, true);
   assert.equal(await indexed(again), 3);
-  assert.equal(calls, before + 2); // the question and the one changed note
+  assert.equal(calls, before + 1); // the one changed note; the question waits for it, answered by words
 
   down = true;
   assert.deepEqual(await titles("Gdzie są pomidory?"), ["Ogród"]); // the model is gone: words alone still answer
   assert.equal((await reader.meaning()).state, "off");
   assert.equal((await new KnowledgeReader({ vaults }).meaning()).state, "off"); // no vectors at all
+});
+
+test("while only a few notes are ready, words alone rank them; a vault that is ready is searched by meaning", async (t) => {
+  const root = tempDir(t), vaults = join(root, "vaults");
+  mkdirSync(join(vaults, "A"), { recursive: true });
+  mkdirSync(join(vaults, "B"));
+  writeFileSync(join(vaults, "A", "Przypadkowa.md"), "Zupełnie inna sprawa, dość długa.");
+  for (const n of [1, 2, 3]) writeFileSync(join(vaults, "B", `Notatka ${n}.md`), `Tekst numer ${n}, który nic nie mówi.`);
+  writeFileSync(join(vaults, "B", "Rozmowa.md"), "Przygotowanie do rozmowy trwa do stycznia.");
+  // The smallest vault goes first; the model then stops at the first note of the other one.
+  const embed = (texts: string[]) => texts.some((text) => /^(Notatka|Rozmowa)/.test(text)) ? new Promise<number[][]>(() => {}) : Promise.resolve(texts.map(() => [1, 0]));
+  const reader = new KnowledgeReader({ vaults, vectors: new NoteVectors(join(root, "vectors.sqlite"), embed) });
+  const titles = async (question: string, vault?: string) => (await reader.passages(question, vault)).map((p) => p.title);
+  await titles("start");
+  while ((await reader.meaning()).indexed < 1) await new Promise((done) => setTimeout(done, 5));
+  assert.deepEqual(await titles("Kiedy mam rozmowę?"), ["Rozmowa"]);
+  assert.deepEqual(await titles("Kiedy mam rozmowę?", "A"), ["Przypadkowa"]);
 });
 
 test("notes are saved only over what was read, deleted into the trash and never written outside", async (t) => {

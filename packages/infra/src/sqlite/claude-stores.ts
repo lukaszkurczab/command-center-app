@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { type Approval, claudeModelSchema, runFailureCodeSchema, runMessageSchema } from "@command-center/contracts";
 import {
   AppError, type ApprovalRecord, type ApprovalStore, type ClaudeProviderStore, type MessageStore, type QueueStore, type QuotaStore, type Run,
-  type RunHelperStore, type RunStore, type RunUsageStore, type Transaction,
+  type RunStore, type RunUsageStore, type Transaction,
 } from "@command-center/core";
 import type { Database, Row } from "./database.ts";
 
@@ -83,7 +83,7 @@ function runStore(db: Database): RunStore {
       const columns = runColumns.replace("pending_prompt", "NULL AS pending_prompt"); // the list never needs the prompts
       const open = db.all(
         `SELECT ${columns} FROM agent_runs WHERE status IN ('queued', 'starting', 'running', 'awaiting_approval')
-         ORDER BY status = 'queued', queued_at, rowid`,
+         ORDER BY status = 'queued', status = 'queued' AND external_session_id IS NULL, queued_at, rowid`,
       );
       const finished = db.all(
         `SELECT ${columns} FROM agent_runs WHERE status NOT IN ('queued', 'starting', 'running', 'awaiting_approval') AND deleted_at IS NULL
@@ -91,8 +91,10 @@ function runStore(db: Database): RunStore {
       );
       return [...open, ...finished].map(toRun);
     },
-    nextQueued() {
-      const row = db.get(`SELECT ${runColumns} FROM agent_runs WHERE status = 'queued' ORDER BY queued_at, rowid LIMIT 1`);
+    // Work under way is finished before new work starts, so fewer unmerged copies wait side by side.
+    nextQueued(except) {
+      const row = db.get(`SELECT ${runColumns} FROM agent_runs WHERE status = 'queued' AND id NOT IN (SELECT value FROM json_each(?))
+         ORDER BY external_session_id IS NULL, queued_at, rowid LIMIT 1`, JSON.stringify(except));
       return row ? toRun(row) : null;
     },
     finishedWithWorktree: () =>
@@ -257,6 +259,12 @@ function runUsageStore(db: Database): RunUsageStore {
          WHERE u.measured_at >= ? GROUP BY 1, 2 ORDER BY sum(u.input_tokens + u.output_tokens) DESC`, time,
       ).map((r) => ({ project: String(r["project"]), model: r["model"] as "sonnet", turns: Number(r["n"]), inputTokens: Number(r["i"]), outputTokens: Number(r["o"]), workMs: Number(r["d"]) }));
     },
+    daily(time) {
+      return db.all(
+        `SELECT date(measured_at / 1000, 'unixepoch', 'localtime') AS day, sum(input_tokens + output_tokens) AS t FROM usage_records
+         WHERE run_id IS NOT NULL AND measured_at >= ? GROUP BY 1 ORDER BY 1`, time,
+      ).map((r) => ({ day: String(r["day"]), tokens: Number(r["t"]) }));
+    },
     since(time) {
       const r = db.get(
         `SELECT count(*) AS n, coalesce(sum(input_tokens), 0) AS i, coalesce(sum(output_tokens), 0) AS o FROM usage_records
@@ -291,15 +299,6 @@ function claudeProviderStore(db: Database): ClaudeProviderStore {
   };
 }
 
-function runHelperStore(db: Database): RunHelperStore {
-  return {
-    ofJob(jobId) {
-      const row = db.get("SELECT run_id FROM run_helpers WHERE job_id = ?", jobId);
-      return row ? { runId: String(row["run_id"]) } : null;
-    },
-  };
-}
-
 function runPlanStore(db: Database): Transaction["runPlans"] {
   return {
     get(runId) {
@@ -307,6 +306,7 @@ function runPlanStore(db: Database): Transaction["runPlans"] {
       return row ? JSON.parse(String(row["plan_json"])) : null;
     },
     put: (runId, plan) => void db.run("INSERT INTO run_plans (run_id, plan_json) VALUES (?, ?) ON CONFLICT (run_id) DO UPDATE SET plan_json = excluded.plan_json", runId, JSON.stringify(plan)),
+    startedBy: (runId) => db.all("SELECT run_id FROM run_plans WHERE json_extract(plan_json, '$.parent') = ? ORDER BY rowid", runId).map((r) => String(r["run_id"])),
     guesses() {
       const count = (kind: string) => {
         const row = db.get(`SELECT count(*) AS total, coalesce(sum(json_extract(plan_json, '$.guess.accepted')), 0) AS accepted FROM run_plans WHERE json_extract(plan_json, '$.guess.kind') = ?`, kind);
@@ -319,9 +319,9 @@ function runPlanStore(db: Database): Transaction["runPlans"] {
 
 export function createClaudeStores(
   db: Database,
-): Pick<Transaction, "runPlans" | "runs" | "messages" | "runHelpers" | "approvals" | "queue" | "quota" | "runUsage" | "claudeProvider"> {
+): Pick<Transaction, "runPlans" | "runs" | "messages" | "approvals" | "queue" | "quota" | "runUsage" | "claudeProvider"> {
   return {
-    runPlans: runPlanStore(db), runs: runStore(db), messages: messageStore(db), runHelpers: runHelperStore(db), approvals: approvalStore(db), queue: queueStore(db), quota: quotaStore(db),
+    runPlans: runPlanStore(db), runs: runStore(db), messages: messageStore(db), approvals: approvalStore(db), queue: queueStore(db), quota: quotaStore(db),
     runUsage: runUsageStore(db), claudeProvider: claudeProviderStore(db),
   };
 }

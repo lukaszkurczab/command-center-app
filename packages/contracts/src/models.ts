@@ -1,4 +1,7 @@
 import { z } from "zod";
+import { analyticsSourceSchema } from "./analytics.ts";
+import { languages } from "./lang.ts";
+import { mailboxSchema } from "./mail.ts";
 
 const timestamp = z.number().int().nonnegative();
 
@@ -25,20 +28,34 @@ export type Repository = z.infer<typeof repositorySchema>;
 export const approvalModes = ["careful", "trusted", "auto"] as const;
 export type ApprovalMode = (typeof approvalModes)[number];
 
+// No `.default()` here: `settings.update` takes a partial of this, and a default would fill in every field the
+// caller left out, wiping what is stored. A missing value is filled from `defaultSettings` when the store reads.
 export const settingsSchema = z.object({
+  /** What the app itself speaks. Not the language of the prompts to Claude or of its answers. */
+  language: z.enum(languages),
   claudePath: z.string().nullable(),
-  /** Name as listed by Ollama. The app never downloads models. */
-  ollamaModel: z.string().trim().min(1).max(200),
   approvalMode: z.enum(approvalModes),
   /** A completed run is committed and fast-forwarded into the owner's branch without a click. Never pushed. */
   autoMerge: z.boolean(),
   /** What the owner answered "always" to; the agent is not asked about it again. */
   allowRules: z.array(z.object({ key: z.string().max(300), label: z.string().max(300) })).max(200),
+  /** The owner's folders outside Git that a run of their project may write to (never remove from): absolute paths. */
+  writeFolders: z.array(z.string().trim().regex(/^(\/|~\/).+/).max(500)).max(50),
+  /**
+   * How a repository takes finished work, by its folder; without an entry it is merged into the branch the owner is on.
+   * `branch` is where runs start and what they are merged into (a stage branch); `pr` pushes the run's branch and opens a pull request instead of merging;
+   * `pr_merge` also merges that pull request on GitHub once its checks pass.
+   */
+  delivery: z.record(z.string().max(500), z.object({ mode: z.enum(["merge", "pr", "pr_merge"]), branch: z.string().trim().min(1).max(200).nullable() })),
+  /** A project's mailbox, by project name. Never the password (ADR-101). */
+  mailboxes: z.record(z.string().max(200), mailboxSchema),
+  /** A project's own visit counter, by project name. Never the key (ADR-102). */
+  analytics: z.record(z.string().max(200), analyticsSourceSchema),
   /** Past this many hours of meetings and blocks a day is called full. */
   dayLimitHours: z.number().int().min(1).max(24),
 });
 export type Settings = z.infer<typeof settingsSchema>;
-export const defaultSettings: Settings = { claudePath: null, ollamaModel: "qwen3.5:9b", approvalMode: "careful", autoMerge: false, allowRules: [], dayLimitHours: 8 };
+export const defaultSettings: Settings = { language: "pl", claudePath: null, approvalMode: "careful", autoMerge: false, allowRules: [], writeFolders: [], delivery: {}, mailboxes: {}, analytics: {}, dayLimitHours: 8 };
 
 export const evidenceSchema = z.object({
   id: z.string(),
@@ -94,5 +111,7 @@ export const runtimeStatusSchema = z.object({
     .nullable(),
   consumers: z.array(consumerStatusSchema),
   lastBackupAt: timestamp.nullable(),
+  /** The commit the installed app was built from, and how many commits `main` has since; null when run from source. */
+  installed: z.object({ commit: z.string(), behind: z.number().int().nullable() }).nullable(),
 });
 export type RuntimeStatus = z.infer<typeof runtimeStatusSchema>;

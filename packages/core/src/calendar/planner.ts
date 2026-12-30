@@ -1,14 +1,17 @@
 import { type BlockInput, blockInputSchema, type CalendarRange, type CalendarSource, type CalendarState, type TimeBlock } from "@command-center/contracts";
 import { AppError, errorMessage } from "../errors.ts";
 import type { Services } from "../ports.ts";
-import { type BridgeEvent, type CalendarAccess, type CalendarBridge, fingerprint } from "./bridge.ts";
+import { type BridgeEvent, type CalendarBridge, fingerprint } from "./bridge.ts";
 
 const day = 24 * 3_600_000;
+
+/** A reminder moved to another time is a new one: it will tell again. */
+const rearmed = ({ reminder, startAt }: TimeBlock, to: number): TimeBlock["reminder"] => (reminder && startAt !== to ? { doneAt: null, notifiedAt: null } : reminder);
 
 export class Planner {
   readonly #services: Services;
   readonly #bridge: CalendarBridge;
-  #access: CalendarAccess = "notDetermined";
+  #access: CalendarState["access"] = "unknown";
   #error: string | null = null;
   onChange: () => void = () => {};
 
@@ -34,9 +37,9 @@ export class Planner {
 
   /** Creates or moves a block. A block that is in the calendar is moved there too, unless it changed there. */
   async saveBlock(input: BlockInput): Promise<TimeBlock> {
-    const value = blockInputSchema.parse(input);
+    const { reminder, ...value } = blockInputSchema.parse(input);
     const old = value.id ? this.#block(value.id) : null;
-    let block: TimeBlock = { published: null, conflict: null, ...old, ...value, id: old?.id ?? this.#services.ids.next() };
+    let block: TimeBlock = { published: null, conflict: null, ...old, ...value, id: old?.id ?? this.#services.ids.next(), reminder: old ? rearmed(old, value.startAt) : reminder ? { doneAt: null, notifiedAt: null } : null };
     this.#save(block);
     if (block.published && !block.conflict) block = await this.#push(block);
     return block;
@@ -52,12 +55,32 @@ export class Planner {
     this.onChange();
   }
 
+  reminders(): TimeBlock[] {
+    return this.#services.uow.run((tx) => tx.calendar.reminders());
+  }
+
+  setReminderDone(id: string, done: boolean): TimeBlock {
+    const block = this.#block(id);
+    if (!block.reminder) throw new AppError("VALIDATION", "This block is not a reminder");
+    const next = { ...block, reminder: { ...block.reminder, doneAt: done ? this.#services.clock.now() : null } };
+    this.#save(next);
+    return next;
+  }
+
+  /** Tells once about each reminder whose time has come, also one missed while the app was closed. `tell` answers whether it was sent; if not, it is tried again. */
+  announce(tell: (title: string) => boolean): void {
+    const now = this.#services.clock.now();
+    for (const block of this.reminders()) {
+      if (block.startAt <= now && block.reminder!.notifiedAt === null && tell(block.title)) this.#save({ ...block, reminder: { doneAt: null, notifiedAt: now } });
+    }
+  }
+
   /** Writes a block into a calendar of the system. Only ever on the owner's click. */
   async publish(id: string, calendarId: string): Promise<TimeBlock> {
     const block = this.#block(id);
     if (block.published) throw new AppError("CONFLICT", "The block is already in the calendar");
     this.#writable(calendarId);
-    const event = await this.#bridge.save({ calendarId, title: block.title, startAt: block.startAt, endAt: block.endAt, blockId: block.id });
+    const event = await this.#bridge.save({ calendarId, title: block.title, startAt: block.startAt, endAt: block.endAt, blockId: block.id, alarm: block.reminder !== null });
     const next = { ...block, published: { calendarId, eventId: event.id, etag: fingerprint(event) }, conflict: null };
     this.#save(next);
     return next;
@@ -96,7 +119,7 @@ export class Planner {
     }
     const published = { calendarId, eventId, etag: fingerprint(current) };
     if (keep === "local") return this.#push({ ...block, published, conflict: null });
-    const next = { ...block, title: current.title, startAt: current.startAt, endAt: current.endAt, published, conflict: null };
+    const next = { ...block, title: current.title, startAt: current.startAt, endAt: current.endAt, published, conflict: null, reminder: rearmed(block, current.startAt) };
     this.#save(next);
     return next;
   }
@@ -126,8 +149,9 @@ export class Planner {
   async #read(): Promise<void> {
     const found = await this.#bridge.calendars();
     const now = this.#services.clock.now();
-    const from = now - 90 * day;
-    const to = now + 365 * day;
+    // Two years each way: EventKit answers for at most four years at once.
+    const from = now - 730 * day;
+    const to = now + 730 * day;
     const known = new Map(this.#services.uow.run((tx) => tx.calendar.sources()).map((s) => [s.id, s]));
     const sources = found.map((c) => {
       const before = known.get(c.id);
@@ -174,7 +198,7 @@ export class Planner {
     this.#writable(calendarId);
     const current = await this.#bridge.get(eventId);
     if (!current || fingerprint(current) !== etag) return this.#markConflict(block, current);
-    const event = await this.#bridge.save({ id: eventId, calendarId, title: block.title, startAt: block.startAt, endAt: block.endAt, blockId: block.id });
+    const event = await this.#bridge.save({ id: eventId, calendarId, title: block.title, startAt: block.startAt, endAt: block.endAt, blockId: block.id, alarm: block.reminder !== null });
     const next = { ...block, published: { calendarId, eventId: event.id, etag: fingerprint(event) }, conflict: null };
     this.#save(next);
     return next;

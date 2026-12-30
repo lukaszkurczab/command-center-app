@@ -1,3 +1,4 @@
+import { tr } from "@command-center/contracts";
 import { Fragment, useEffect, useState } from "react";
 import { Markdown } from "./Markdown.tsx";
 import { renderDiagram } from "./diagrams/render.ts";
@@ -18,13 +19,13 @@ export function Diagram({ format, source }: { format: "mermaid" | "svg"; source:
   }, [format, source]);
   return (
     <figure className="diagram">
-      {state === null && <p className="hint">Rysuję diagram…</p>}
-      {state && "url" in state && <img src={state.url} alt={`Diagram ${format}`} />}
-      {state && "error" in state && <p className="error">Nie udało się narysować diagramu ({format}): {state.error.split("\n")[0]}</p>}
+      {state === null && <p className="hint">{tr("Rysuję diagram…", "Drawing the diagram…")}</p>}
+      {state && "url" in state && <img src={state.url} alt={tr(`Diagram ${format}`, `Diagram ${format}`)} />}
+      {state && "error" in state && <p className="error">{tr("Nie udało się narysować diagramu (", "The diagram could not be drawn (")}{format}): {state.error.split("\n")[0]}</p>}
       <details>
-        <summary>Źródło ({format === "mermaid" ? "Mermaid" : "SVG"})</summary>
+        <summary>{tr("Źródło (", "Source (")}{format === "mermaid" ? "Mermaid" : "SVG"})</summary>
         <pre><code>{source}</code></pre>
-        <button type="button" onClick={() => void navigator.clipboard.writeText(source).then(() => setCopied(true))}>{copied ? "Skopiowano" : "Kopiuj źródło"}</button>
+        <button type="button" onClick={() => void navigator.clipboard.writeText(source).then(() => setCopied(true))}>{copied ? tr("Skopiowano", "Copied") : tr("Kopiuj źródło", "Copy source")}</button>
       </details>
     </figure>
   );

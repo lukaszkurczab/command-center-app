@@ -8,6 +8,9 @@ export type PlanStatus = z.infer<typeof planStatusSchema>;
 export const noteFileSchema = z.object({ path: z.string(), text: z.string(), hash: z.string() });
 export type NoteFile = z.infer<typeof noteFileSchema>;
 export const noteRefSchema = z.object({ path: z.string(), title: z.string(), vault: z.string(), snippet: z.string() });
+/** `answer` is null when the notes do not say; `sources` are the notes it comes from. */
+export const noteAnswerSchema = z.object({ answer: z.string().nullable(), sources: z.array(noteRefSchema.omit({ snippet: true })) });
+export type NoteAnswer = z.infer<typeof noteAnswerSchema>;
 export const noteSchema = z.object({ path: z.string(), title: z.string(), text: z.string(), truncated: z.boolean() });
 export const agendaSchema = z.object({
   /** Open items of the owner's task list, by its headings. */
@@ -41,5 +44,11 @@ export const automationSchema = z.object({
   failure: z.string().nullable(),
 });
 export type Automation = z.infer<typeof automationSchema>;
+/** A Claude session started outside this app. */
+export const claudeSessionRefSchema = z.object({ id: z.string(), title: z.string().nullable(), cwd: z.string().nullable(), changedAt: z.number() });
+export type ClaudeSessionRef = z.infer<typeof claudeSessionRefSchema>;
+/** `earlier` says that the session has more than the messages given here. */
+export const claudeSessionDetailSchema = z.object({ messages: z.array(z.object({ role: z.enum(["user", "assistant"]), text: z.string() })), earlier: z.boolean() });
+export type ClaudeSessionDetail = z.infer<typeof claudeSessionDetailSchema>;
 export type Note = z.infer<typeof noteSchema>;
 export type Agenda = z.infer<typeof agendaSchema>;

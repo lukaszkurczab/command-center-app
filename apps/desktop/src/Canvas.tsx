@@ -1,3 +1,4 @@
+import { tr } from "@command-center/contracts";
 import { type PointerEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 /** A drawing that can be scrolled, dragged and zoomed with the wheel. `selected` is the element id kept in sight next to the panel. */
@@ -62,9 +63,9 @@ export function Canvas({ size, selected, panelOpen, legend, children }: { size: 
         </div>
       </div>
       <div className="wf-tools">
-        <button type="button" aria-label="Pomniejsz" title="Pomniejsz" onClick={() => step(-0.15)}>−</button>
-        <button type="button" aria-label="Powiększ" title="Powiększ" onClick={() => step(0.15)}>+</button>
-        <button type="button" disabled={zoom === null} onClick={() => setZoom(null)}>Dopasuj</button>
+        <button type="button" aria-label={tr("Pomniejsz", "Zoom out")} title={tr("Pomniejsz", "Zoom out")} onClick={() => step(-0.15)}>−</button>
+        <button type="button" aria-label={tr("Powiększ", "Zoom in")} title={tr("Powiększ", "Zoom in")} onClick={() => step(0.15)}>+</button>
+        <button type="button" disabled={zoom === null} onClick={() => setZoom(null)}>{tr("Dopasuj", "Fit")}</button>
         <div className="wf-legend">{legend}</div>
       </div>
     </>

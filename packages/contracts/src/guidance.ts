@@ -16,7 +16,11 @@ export const agentGuidance = `You are working inside a run of the Command Center
 - Another agent that has not seen your work compares the result with the order and sends back what is missing, so report gaps yourself.
 - The app commits and merges your work after that, so never write in notes that the code is uncommitted: such a line is untrue an hour later.
 - After changing UI, look at it before you say it is done: the browser tool for web, ios_simulator for iOS (boot a device, build or open the app, take screenshots, in light and dark mode when the card asks). Start a dev server in the background if none runs. "I did not run the simulator" is not an acceptable result for an iOS change: try it first, and only if it fails say why under "Niesprawdzone".
+- A film, a sound, a picture or a text the owner should judge: call show_result with its path after every render or draft. The owner plays it next to the conversation and compares the versions, so do not describe in words what they can watch, and do not ask them to open a file themselves.
+- A part that is a different job from yours (a text next to a film, a second opinion from a reader who has not seen your work) goes to start_task with a complete brief; it works beside you and its report comes back to you as a message once your turn is over. Do not split one change into tasks, and never start a task for work you can finish in this turn.
+- Other tasks may work at the same time, each in its own copy. When some do, the app says so at the start and when two of you change the same file; other_tasks shows them at any moment. Start a dev server on a free port of your own, never stop a process you did not start, and read a note in the vault again right before you edit it, because the vault is shared.
 - Change files only with the Edit and Write tools, never with a shell command, script or heredoc: the owner cannot review such an edit. Keep the change focused on the task, and end with a short summary of what you changed and what you could not check.
+- When you stop because you need the owner's answer or decision before you can go on, end your answer with a line of its own: "Pytanie: <one question, in Polish>". The app then shows the task as waiting for the owner and not as done.
 - The last two lines of your final answer are exactly these, each on its own line, when you changed files:
 Commit: <one English sentence in the imperative, at most 72 characters, saying what the change does; the app uses it as the commit message>
 Niesprawdzone: <what you could not check, in Polish, or "nic">`;
@@ -27,3 +31,13 @@ Stan: gotowe
 Stan: decyzja — <what the owner has to decide>
 Stan: niepełne — <what is missing>
 "gotowe" only when every requirement is met and nothing in the task waits for a decision of the owner. When you chose between options that are the owner's to choose, or could start no task, it is not "gotowe". What can only be checked on the owner's own device does not hold the series back: name it under "Niesprawdzone".`;
+
+/** Where the drafts of a design lie in the run's folder. The app never commits it. */
+export const mockupsFolder = ".cc-mockups";
+
+/** Added for work on the look, one part for each stage; the app itself refuses code before the last one. */
+export const designGuidance = {
+  rules: `- This run is design work in three stages, each closed by the owner's yes: rules, mockups, code. You are in stage 1, the rules. Change no files and write no code: the app refuses it, and the shell only reads. Look at the screens as they are now, then answer in Polish with the few rules the new look must follow: what the screen is for, what comes first, what goes away, type, colour, spacing, states, and what stays untouched. Say what each rule changes for the user. End with the line "Pytanie: Czy zatwierdzasz te zasady?" and leave out the "Commit:" line.`,
+  mockups: `- This run is design work in three stages, each closed by the owner's yes: rules, mockups, code. The rules are approved; you are in stage 2, the mockups. Write two or three clearly different variants as self-contained HTML files in ${mockupsFolder}/ in your working folder; the app refuses every other file, and the shell only reads. Use real content of the project, also a long text and an empty state. Open each file in the browser tool by its file:// address and take a screenshot, so that the owner sees it in the app. Then answer in Polish with one or two sentences on each variant and the one you recommend. End with the line "Pytanie: Który wariant zatwierdzasz?" and leave out the "Commit:" line.`,
+  code: `- This run is design work: the owner has approved the rules and the mockups in ${mockupsFolder}/. Now build it in the code exactly as approved, compare the finished screen with the mockup by screenshots, and name every difference. The app never commits ${mockupsFolder}/: refer to nothing in it from the code.`,
+} as const;

@@ -1,11 +1,10 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { AppError } from "@command-center/core";
-import { createLogger, directoryInspector, executableInspector, inputReader, parseStatus, type ProcessInfo, signalGroup, survivingMembers } from "../src/index.ts";
+import { createLogger, directoryInspector, executableInspector, type ProcessInfo, signalGroup, survivingMembers } from "../src/index.ts";
 import { gitDir, tempDir } from "./helpers.ts";
 
 const reason = (expected: string) => (e: unknown) => e instanceof AppError && e.details?.["reason"] === expected;
@@ -59,26 +58,4 @@ test("logs are one JSON object per line and respect the level", () => {
   assert.equal(lines[0]!.trimEnd().includes("\n"), false);
   const entry = JSON.parse(lines[0]!);
   assert.deepEqual([entry.level, entry.msg, entry.component, entry.error.message], ["error", "failed", "x", "multi\nline"]);
-});
-
-test("job input is a readable text file of limited size", (t) => {
-  const root = tempDir(t);
-  const write = (name: string, content: string | Buffer) => { writeFileSync(join(root, name), content); return join(root, name); };
-  const read = (path: string) => inputReader.read({ kind: "file", path });
-  assert.deepEqual(read(write("build.log", "zażółć\n")), { text: "zażółć\n", title: "build.log" });
-  mkdirSync(join(root, "dir"));
-  execFileSync("/usr/bin/mkfifo", [join(root, "pipe")]);
-  for (const [path, expected] of [
-    ["build.log", "not_absolute"], [join(root, "none"), "file_not_found"], [join(root, "dir"), "not_a_file"], [join(root, "pipe"), "not_a_file"],
-    [write("binary", Buffer.from([1, 0, 2])), "not_text"], [write("empty", " \n"), "empty"], [write("big", "x".repeat(1_000_001)), "too_large"],
-  ] as const) assert.throws(() => read(path), reason(expected), path);
-  assert.equal(inputReader.read({ kind: "text", text: `${"t".repeat(200)}\nsecond` }).title.length, 80);
-});
-
-test("reads git status, including renames and names with spaces", () => {
-  assert.deepEqual(parseStatus(" M src/a b.ts\0R  new.ts\0old.ts\0?? zażółć.md\0 D gone.ts\0A  added.ts\0"), [
-    { path: "src/a b.ts", status: "modified" }, { path: "new.ts", status: "renamed" }, { path: "zażółć.md", status: "added" },
-    { path: "gone.ts", status: "deleted" }, { path: "added.ts", status: "added" },
-  ]);
-  assert.deepEqual(parseStatus(""), []);
 });

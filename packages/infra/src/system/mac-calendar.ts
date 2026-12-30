@@ -1,7 +1,11 @@
 import type { ChildProcess } from "node:child_process";
 import { homedir } from "node:os";
+import { tr } from "@command-center/contracts";
 import { AppError, type BridgeEvent, type CalendarAccess, type CalendarBridge } from "@command-center/core";
 import type { ChildProcesses } from "../process/child-processes.ts";
+
+/** The helper answers in Polish; these codes of its have an English text too. */
+const inEnglish: Record<string, string> = { denied: "No access to the calendar", readonly: "This calendar is read-only", gone: "This event no longer exists" };
 
 /** The calendar of macOS through the small helper shipped next to the runtime (ADR-044). */
 export class MacCalendar implements CalendarBridge {
@@ -45,8 +49,8 @@ export class MacCalendar implements CalendarBridge {
         child.once("close", () => {
           clearTimeout(timer);
           try {
-            const answer = JSON.parse(Buffer.concat(out).toString("utf8")) as T & { error?: { message: string } };
-            if (answer?.error) reject(new AppError("VALIDATION", answer.error.message));
+            const answer = JSON.parse(Buffer.concat(out).toString("utf8")) as T & { error?: { code: string; message: string } };
+            if (answer?.error) reject(new AppError("VALIDATION", tr(answer.error.message, inEnglish[answer.error.code] ?? answer.error.message)));
             else resolve(answer);
           } catch {
             reject(new AppError("INTERNAL", "The calendar helper did not answer"));

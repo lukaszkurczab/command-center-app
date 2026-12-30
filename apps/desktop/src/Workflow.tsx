@@ -1,5 +1,5 @@
 import {
-  claudeModels, type ConnectorInfo, defaultStages, type Project, type Repository, resolveStages, type RunSummary, type StageId, stageIds, type Trial, type WorkflowConfig, type WorkflowStages, type WorkflowState,
+  claudeModels, type ConnectorInfo, defaultStages, type Project, type Repository, resolveStages, type RunSummary, type StageId, stageIds, type Trial, type WorkflowConfig, type WorkflowStages, type WorkflowState, tr,
 } from "@command-center/contracts";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { call } from "./api.ts";
@@ -7,26 +7,28 @@ import { Flows } from "./Flows.tsx";
 import { Icon } from "./Icons.tsx";
 import { formatTime, modelText, projectLabel } from "./texts.ts";
 import { ConfirmButton, ErrorLine, Field, IconButton, useAction } from "./ui.tsx";
+import { courseLead } from "./workflow-lead.ts";
 import { type NodeId, nodes, type NodeView, WorkflowCanvas } from "./WorkflowCanvas.tsx";
+import { WorkflowScreen } from "./WorkflowScreen.tsx";
 
 const stageText: Record<StageId, { text: string; off: string }> = {
-  recognize: { text: "Sprawdza, czy polecenie wskazuje zadanie z planu. Numer zadania rozpoznaje reguła, resztę czyta Haiku. Gdy polecenie wskazuje tylko plan („następne zadanie”), zadanie wybiera pracujący Claude. W trwającej rozmowie Haiku pyta, czy zacząć nową sesję, gdy zmieniasz temat. Gdy Haiku nie odpowie w 10 sekund, decydują same reguły.", off: "Polecenie idzie do Claude’a tak, jak je napiszesz." },
-  model: { text: "Model zaznaczony na starcie w nowym zadaniu. Zawsze możesz wybrać inny.", off: `Zaznaczony jest ${modelText[defaultStages.model.default].name}.` },
-  instructions: { text: "Stały tekst dołączany do każdej pracy. Nie usuwaj z niego linii „Commit:” i „Niesprawdzone:”, bo aplikacja je odczytuje.", off: "Claude dostaje tylko informację o katalogach projektu." },
-  plugins: { text: "Dołącza to, czego nazwa pada w poleceniu, a Haiku dobiera resztę. Czyta każdą Twoją wiadomość, więc w trakcie pracy może coś dołożyć, ale niczego nie zabiera.", off: "Żaden plugin ani łącznik nie jest dołączany." },
-  title: { text: "Nazwa pracy, gdy zadanie z planu jest znane. Dla własnych poleceń tytuł układa Haiku.", off: "Tytułem jest początek polecenia." },
-  check: { text: "Osobny Claude porównuje wynik z poleceniem i odsyła braki do poprawy. Potem przechodzą testy. Dopiero wtedy praca scala się sama.", off: "Nic nie scala się samo, a przycisk scalania działa bez testów." },
+  recognize: { text: tr("Sprawdza, czy polecenie wskazuje zadanie z planu. Numer zadania rozpoznaje reguła, resztę czyta Haiku. Gdy polecenie wskazuje tylko plan („następne zadanie”), zadanie wybiera pracujący Claude. W trwającej rozmowie Haiku pyta, czy zacząć nową sesję, gdy zmieniasz temat. Gdy Haiku nie odpowie w 10 sekund, decydują same reguły.", "Checks whether the prompt points to a task from the plan. A rule recognises the task number, Haiku reads the rest. When the prompt only points to the plan (“next task”), the working Claude picks the task. In a running conversation Haiku asks whether to start a new session when you change the topic. If Haiku does not answer within 10 seconds, the rules alone decide."), off: tr("Polecenie idzie do Claude’a tak, jak je napiszesz.", "The prompt goes to Claude exactly as you write it.") },
+  model: { text: tr("Model zaznaczony na starcie w nowym zadaniu. Zawsze możesz wybrać inny.", "The model selected at the start of a new task. You can always choose another one."), off: tr(`Zaznaczony jest ${modelText[defaultStages.model.default].name}.`, `${modelText[defaultStages.model.default].name} is selected.`) },
+  instructions: { text: tr("Stały tekst dołączany do każdej pracy. Nie usuwaj z niego linii „Commit:” i „Niesprawdzone:”, bo aplikacja je odczytuje.", "Fixed text added to every task. Do not remove the “Commit:” and “Niesprawdzone:” lines from it, because the app reads them."), off: tr("Claude dostaje tylko informację o katalogach projektu.", "Claude only gets information about the project folders.") },
+  plugins: { text: tr("Dołącza to, czego nazwa pada w poleceniu, a Haiku dobiera resztę. Czyta każdą Twoją wiadomość, więc w trakcie pracy może coś dołożyć, ale niczego nie zabiera.", "Adds what you name in the prompt, and Haiku picks the rest. It reads each of your messages, so it can add something during the work, but it never takes anything away."), off: tr("Żaden plugin ani łącznik nie jest dołączany.", "No plugin or connector is added.") },
+  title: { text: tr("Nazwa pracy, gdy zadanie z planu jest znane. Dla własnych poleceń tytuł układa Haiku.", "The name of the task when the task from the plan is known. For your own prompts, Haiku writes the title."), off: tr("Tytułem jest początek polecenia.", "The title is the beginning of the prompt.") },
+  check: { text: tr("Osobny Claude porównuje wynik z poleceniem i odsyła braki do poprawy. Potem przechodzą testy. Dopiero wtedy praca scala się sama.", "A separate Claude compares the result with the prompt and sends gaps back to be fixed. Then the tests run. Only then does the work merge by itself."), off: tr("Nic nie scala się samo, a przycisk scalania działa bez testów.", "Nothing merges by itself, and the merge button works without tests.") },
 };
 const triable = ["recognize", "plugins", "title"] as const;
 const isTriable = (stage: StageId): stage is (typeof triable)[number] => (triable as readonly string[]).includes(stage);
 
 /** Steps of the canvas that have nothing to set. */
 const stepText: Record<Exclude<NodeId, StageId>, string> = {
-  order: "Tu wszystko się zaczyna: wpisujesz polecenie w zakładce Praca albo zlecasz zadanie z planu.",
-  choose: "Gdy polecenie nie podaje numeru, a Haiku uzna, że chodzi o jedno konkretne zadanie z planu, praca czeka na Twoje potwierdzenie. Przy „kontynuuj” i „następne zadanie” nie ma pytania: Claude sam wybiera z planu.",
-  claude: "Claude pracuje na osobnej kopii projektu. Dostaje to, co jest podpięte pod spodem: model, instrukcje, pluginy i łączniki.",
-  merge: "Zmiany trafiają do Twojej gałęzi. Samo scalanie włączasz przy nowym zadaniu, polem „Scal po zakończeniu”.",
-  waiting: "Są braki albo testy nie przeszły, więc nic się nie scala samo. W zakładce Praca możesz zlecić poprawkę albo scalić mimo to.",
+  order: tr("Tu wszystko się zaczyna: wpisujesz polecenie w zakładce Praca albo zlecasz zadanie z planu.", "Everything starts here: you type a prompt on the Work screen or hand over a task from the plan."),
+  choose: tr("Gdy polecenie nie podaje numeru, a Haiku uzna, że chodzi o jedno konkretne zadanie z planu, praca czeka na Twoje potwierdzenie. Przy „kontynuuj” i „następne zadanie” nie ma pytania: Claude sam wybiera z planu.", "When the prompt has no number and Haiku decides it is about one specific task from the plan, the work waits for your confirmation. With “continue” and “next task” there is no question: Claude picks from the plan itself."),
+  claude: tr("Claude pracuje na osobnej kopii projektu. Dostaje to, co jest podpięte pod spodem: model, instrukcje, pluginy i łączniki.", "Claude works on a separate copy of the project. It gets what is attached below: the model, instructions, plugins and connectors."),
+  merge: tr("Zmiany trafiają do Twojej gałęzi. Samo scalanie włączasz przy nowym zadaniu, polem „Scalaj prace po zakończeniu”.", "The changes go to your branch. You turn on automatic merging when creating a task, with “Merge work when it finishes”."),
+  waiting: tr("Są braki albo testy nie przeszły, więc nic się nie scala samo. W zakładce Praca możesz zlecić poprawkę albo scalić mimo to.", "There are gaps or the tests did not pass, so nothing merges by itself. On the Work screen you can ask for a fix or merge anyway."),
 };
 const isStage = (id: string): id is StageId => (stageIds as readonly string[]).includes(id);
 type Open = NodeId | "history" | null;
@@ -36,9 +38,9 @@ export function Workflow({ visible, runs, onOpenRun }: { visible: boolean; runs:
   const [view, setView] = useState<"runs" | "apps">("runs");
   return (
     <div className="wf-views">
-      <div className="switch" role="radiogroup" aria-label="Co pokazać">
-        <button type="button" role="radio" aria-checked={view === "runs"} onClick={() => setView("runs")}>Praca Claude</button>
-        <button type="button" role="radio" aria-checked={view === "apps"} onClick={() => setView("apps")}>Aplikacje</button>
+      <div className="switch" role="radiogroup" aria-label={tr("Co pokazać", "What to show")}>
+        <button type="button" role="radio" aria-checked={view === "runs"} onClick={() => setView("runs")}>{tr("Praca Claude", "Claude's work")}</button>
+        <button type="button" role="radio" aria-checked={view === "apps"} onClick={() => setView("apps")}>{tr("Aplikacje", "Apps")}</button>
       </div>
       {/* Both stay mounted, so unsaved changes survive a look at the other one. */}
       <div hidden={view !== "runs"}><RunFlow visible={visible && view === "runs"} /></div>
@@ -52,7 +54,7 @@ function RunFlow({ visible }: { visible: boolean }) {
   const [state, setState] = useState<WorkflowState | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [repositories, setRepositories] = useState<Repository[]>([]);
-  const [autoMerge, setAutoMerge] = useState(false);
+  const [autoMerge, setAutoMerge] = useState<boolean | null>(null); // null: not read
   const [scope, setScope] = useState<string | null>(null);
   const [open, setOpen] = useState<Open>(null);
   const [unsaved, setUnsaved] = useState<Partial<Record<StageId, boolean>>>({});
@@ -61,13 +63,20 @@ function RunFlow({ visible }: { visible: boolean }) {
   const load = async () => setState(await call("workflow.get", {}));
   useEffect(() => {
     if (!visible) return;
-    void run(load);
-    void call("projects.list", {}).then(setProjects, () => {});
-    void call("repositories.list", {}).then((list) => setRepositories(list.filter((r) => r.disconnectedAt === null && r.name !== "Bez projektu")), () => {});
-    void call("settings.get", {}).then((s) => setAutoMerge(s.autoMerge), () => {});
+    void run(() => Promise.all([
+      load(),
+      call("projects.list", {}).then(setProjects),
+      call("repositories.list", {}).then((list) => setRepositories(list.filter((r) => r.disconnectedAt === null && r.name !== "Bez projektu"))),
+      call("settings.get", {}).then((s) => setAutoMerge(s.autoMerge)),
+    ]));
   }, [visible]);
   useEffect(() => { if (open) panel.current?.focus(); }, [open]);
-  if (!state) return <ErrorLine text={error} />;
+  if (!state) {
+    return (
+      <WorkflowScreen id="course" mood="calm" bar={null}
+        lead={<><h1 className="headline">{error ? tr("Nie udało się odczytać ustawień", "The settings could not be read") : tr("Czytam ustawienia…", "Loading settings…")}</h1><ErrorLine text={error} /></>} />
+    );
+  }
   const { config, version } = state;
   const names = [...new Set([...projects.filter((p) => p.repos.length > 0).map((p) => p.name), ...Object.keys(config.projects)])];
   const { stages, broken } = resolveStages(config, scope);
@@ -80,77 +89,88 @@ function RunFlow({ visible }: { visible: boolean }) {
   };
   const views = describe(stages, autoMerge);
   for (const id of stageIds) {
-    if (unsaved[id]) views[id] = { ...views[id], note: "niezapisane zmiany", tone: "wait" };
-    else if (broken.includes(id)) views[id] = { ...views[id], note: "nieczytelne ustawienia", tone: "bad" };
+    if (unsaved[id]) views[id] = { ...views[id], note: tr("niezapisane zmiany", "unsaved changes"), tone: "wait" };
+    else if (broken.includes(id)) views[id] = { ...views[id], note: tr("nieczytelne", "unreadable"), tone: "bad" };
     else if (own[id]) views[id] = { ...views[id], changed: true };
   }
+  const draft = stageIds.find((id) => unsaved[id]);
+  const lead = courseLead({ unsaved: stageIds.filter((id) => unsaved[id]).map((id) => nodes[id].name), broken: broken.map((id) => nodes[id].name), checked: stages.check.enabled, autoMerge });
   return (
-    <div className="wf">
-      <div className="wf-bar">
-        <label>Ustawienia dla
-          <select value={scope ?? ""} onChange={(event) => setScope(event.target.value || null)}>
-            <option value="">Wszystkie projekty</option>
-            {names.map((name) => <option key={name} value={name}>{projectLabel(name)}{config.projects[name] ? " (ma własne)" : ""}</option>)}
-          </select>
-        </label>
-        <span className="hint">Kliknij krok, żeby go zmienić.</span>
-        <button type="button" id="wf-history" aria-pressed={open === "history"} onClick={() => setOpen("history")}>Historia zmian</button>
-      </div>
-      <div className="wf-body">
-        <WorkflowCanvas views={views} selected={open === "history" ? null : open} panelOpen={open !== null} onSelect={setOpen} />
-        <aside className="wf-panel" ref={panel} tabIndex={-1} hidden={open === null} aria-label={open === null ? undefined : open === "history" ? "Historia zmian" : nodes[open].name} onKeyDown={(event) => { if (event.key === "Escape") close(); }}>
-          <header>
-            {open !== null && open !== "history" && <span className="wf-mark" data-by={nodes[open].by}><Icon name={nodes[open].icon} /></span>}
-            <h2>{open === "history" ? "Historia zmian" : open && nodes[open].name}</h2>
-            <IconButton icon="close" label="Zamknij panel" onClick={close} />
-          </header>
-          {open !== null && open !== "history" && !isStage(open) && <p>{stepText[open]}</p>}
-          {/* All stay mounted, so a half-made change survives a look at another step. */}
-          {stageIds.map((id) => (
-            // Remounted only when its own saved settings change, so saving one stage keeps the drafts of the others.
-            <div key={`${scope}/${id}/${JSON.stringify(stages[id])}`} hidden={open !== id}>
-              {id === "recognize" && <Guesses counts={state.guesses} />}
-              <StageForm id={id} scope={scope} saved={stages[id]} changed={own[id] !== undefined} broken={broken.includes(id)} version={version} repositories={repositories} config={config} shown={open === id}
-                onSaved={setState} onReload={load} onUnsaved={(value) => setUnsaved((now) => ({ ...now, [id]: value }))} />
-            </div>
-          ))}
-          {open === "history" && (
-            <>
-              <p className="hint">Przywrócenie dodaje nową wersję, więc niczego nie tracisz.</p>
-              <ul className="versions">
-                {state.versions.map((v) => (
-                  <li key={v.version}>
-                    <span>{v.note}<br /><span className="hint">{formatTime(v.savedAt)}</span></span>
-                    {v.version === version ? <span className="hint">obecna</span> : <ConfirmButton label="Przywróć" confirm="Na pewno?" disabled={busy} onConfirm={() => restore(v.version)} />}
-                  </li>
-                ))}
-                <li><span>Ustawienia, z którymi przyszła aplikacja</span>{version === 0 ? <span className="hint">obecna</span> : <ConfirmButton label="Przywróć" confirm="Na pewno?" disabled={busy} onConfirm={() => restore(0)} />}</li>
-              </ul>
-            </>
-          )}
-          <ErrorLine text={error} />
-        </aside>
-      </div>
-    </div>
+    <WorkflowScreen id="course" mood={draft ? "wait" : "calm"}
+      bar={(
+        <>
+          <label>{tr("Ustawienia dla", "Settings for")}
+            <select value={scope ?? ""} onChange={(event) => setScope(event.target.value || null)}>
+              <option value="">{tr("Wszystkie projekty", "All projects")}</option>
+              {names.map((name) => <option key={name} value={name}>{projectLabel(name)}{config.projects[name] ? tr(" (ma własne)", " (has its own)") : ""}</option>)}
+            </select>
+          </label>
+          <button type="button" id="wf-history" aria-pressed={open === "history"} onClick={() => setOpen("history")}>{tr("Historia zmian", "Change history")}</button>
+        </>
+      )}
+      lead={(
+        <>
+          <h1 className="headline" title={lead.title}>{lead.title}</h1>
+          <div className="facts">
+            {draft && open !== draft && <button type="button" className="primary" onClick={() => setOpen(draft)}>{tr("Wróć do zmian", "Back to changes")}</button>}
+            <p>{lead.hint}</p>
+          </div>
+          {open === null && <ErrorLine text={error} />}
+        </>
+      )}>
+      <WorkflowCanvas views={views} selected={open === "history" ? null : open} panelOpen={open !== null} onSelect={setOpen} />
+      <aside className="wf-panel" ref={panel} tabIndex={-1} hidden={open === null} aria-label={open === null ? undefined : open === "history" ? tr("Historia zmian", "Change history") : nodes[open].name} onKeyDown={(event) => { if (event.key === "Escape") close(); }}>
+        <header>
+          {open !== null && open !== "history" && <span className="wf-mark" data-by={nodes[open].by}><Icon name={nodes[open].icon} /></span>}
+          <h2>{open === "history" ? tr("Historia zmian", "Change history") : open && nodes[open].name}</h2>
+          <IconButton icon="close" label={tr("Zamknij panel", "Close panel")} onClick={close} />
+        </header>
+        {open !== null && open !== "history" && !isStage(open) && <p>{stepText[open]}</p>}
+        {/* All stay mounted, so a half-made change survives a look at another step. */}
+        {stageIds.map((id) => (
+          // Remounted only when its own saved settings change, so saving one stage keeps the drafts of the others.
+          <div key={`${scope}/${id}/${JSON.stringify(stages[id])}`} hidden={open !== id}>
+            {id === "recognize" && <Guesses counts={state.guesses} />}
+            <StageForm id={id} scope={scope} saved={stages[id]} changed={own[id] !== undefined} broken={broken.includes(id)} version={version} repositories={repositories} config={config} shown={open === id}
+              onSaved={setState} onReload={load} onUnsaved={(value) => setUnsaved((now) => ({ ...now, [id]: value }))} />
+          </div>
+        ))}
+        {open === "history" && (
+          <>
+            <p className="hint">{tr("Przywrócenie dodaje nową wersję, więc niczego nie tracisz.", "Restoring adds a new version, so you lose nothing.")}</p>
+            <ul className="versions">
+              {state.versions.map((v) => (
+                <li key={v.version}>
+                  <span>{v.note}<br /><span className="hint">{formatTime(v.savedAt)}</span></span>
+                  {v.version === version ? <span className="hint">{tr("obecna", "current")}</span> : <ConfirmButton label={tr("Przywróć", "Restore")} confirm={tr("Na pewno?", "Really restore?")} disabled={busy} onConfirm={() => restore(v.version)} />}
+                </li>
+              ))}
+              <li><span>{tr("Ustawienia, z którymi przyszła aplikacja", "Settings the app came with")}</span>{version === 0 ? <span className="hint">{tr("obecna", "current")}</span> : <ConfirmButton label={tr("Przywróć", "Restore")} confirm={tr("Na pewno?", "Really restore?")} disabled={busy} onConfirm={() => restore(0)} />}</li>
+            </ul>
+          </>
+        )}
+        <ErrorLine text={error} />
+      </aside>
+    </WorkflowScreen>
   );
 }
 
 /** What each step does with the current settings, in a few words. */
-function describe(stages: WorkflowStages, autoMerge: boolean): Record<NodeId, NodeView> {
+function describe(stages: WorkflowStages, autoMerge: boolean | null): Record<NodeId, NodeView> {
   const { recognize, model, instructions, plugins, title, check } = stages;
   const own = Object.keys(check.commands).length;
   return {
-    order: { note: "wpisujesz, co zrobić" },
-    recognize: { note: recognize.smart ? "reguła, potem Haiku" : "same reguły", off: !recognize.enabled },
-    choose: { note: "gdy Haiku zgaduje", off: !recognize.enabled || !recognize.smart },
+    order: { note: tr("wpisujesz, co zrobić", "you type what to do") },
+    recognize: { note: recognize.smart ? tr("reguła, potem Haiku", "a rule, then Haiku") : tr("same reguły", "rules only"), off: !recognize.enabled },
+    choose: { note: tr("gdy Haiku zgaduje", "when Haiku is guessing"), off: !recognize.enabled || !recognize.smart },
     title: { note: title.format.replaceAll("{id}", "UI-70").replaceAll("{title}", "…"), off: !title.enabled || !recognize.enabled },
-    claude: { note: "na kopii projektu" },
+    claude: { note: tr("na kopii projektu", "on a copy of the project") },
     model: { note: modelText[(model.enabled ? model : defaultStages.model).default].name },
-    instructions: { note: instructions.text === defaultStages.instructions.text ? "standardowe" : "Twoje", off: !instructions.enabled },
-    plugins: { note: plugins.smart ? "dobiera Haiku" : "gdy podasz nazwę", off: !plugins.enabled },
-    check: { note: `${check.review ? "kontrola i " : ""}${own > 0 ? "Twoje polecenia" : "testy z repozytorium"}`, off: !check.enabled },
-    merge: { note: autoMerge && check.enabled ? "samo" : "po Twoim kliknięciu" },
-    waiting: { note: "poprawiasz albo scalasz", off: !check.enabled },
+    instructions: { note: instructions.text === defaultStages.instructions.text ? tr("standardowe", "standard") : tr("Twoje", "yours"), off: !instructions.enabled },
+    plugins: { note: plugins.smart ? tr("dobiera Haiku", "picked by Haiku") : tr("gdy podasz nazwę", "when you name it"), off: !plugins.enabled },
+    check: { note: `${check.review ? tr("kontrola i ", "check and ") : ""}${own > 0 ? tr("Twoje polecenia", "your commands") : tr("testy z repozytorium", "the repository's tests")}`, off: !check.enabled },
+    merge: { note: !check.enabled || autoMerge === false ? tr("po Twoim kliknięciu", "after you click") : autoMerge ? tr("samo", "by itself") : tr("nie wiem, czy samo", "not known if automatic") },
+    waiting: { note: tr("poprawiasz albo scalasz", "you fix it or merge"), off: !check.enabled },
   };
 }
 
@@ -166,9 +186,9 @@ function cleaned(settings: Settings): Settings {
 /** Whether Haiku's proposals are worth keeping: at least 8 of 10 taken, judged after 20 (ADR-078). */
 function Guesses({ counts }: { counts: WorkflowState["guesses"] }) {
   const line = (name: string, { accepted, total }: { accepted: number; total: number }) =>
-    `${name}: trafione ${accepted} z ${total}${total >= 20 && accepted < total * 0.8 ? " (za mało, warto wyłączyć)" : ""}`;
-  if (counts.task.total === 0) return <p className="hint">Haiku nie ma jeszcze ocenionych propozycji.</p>;
-  return <p className="hint">Propozycje Haiku. {line("Zadanie z planu", counts.task)}.</p>;
+    tr(`${name}: trafione ${accepted} z ${total}${total >= 20 && accepted < total * 0.8 ? " (za mało, warto wyłączyć)" : ""}`, `${name}: ${accepted} of ${total} correct${total >= 20 && accepted < total * 0.8 ? " (too few, consider turning it off)" : ""}`);
+  if (counts.task.total === 0) return <p className="hint">{tr("Haiku nie ma jeszcze ocenionych propozycji.", "There are no rated Haiku suggestions yet.")}</p>;
+  return <p className="hint">{tr("Propozycje Haiku. ", "Haiku suggestions. ")}{line(tr("Zadanie z planu", "Task from the plan"), counts.task)}.</p>;
 }
 
 function StageForm({ id, scope, saved, changed, broken, version, repositories, config, shown, onSaved, onReload, onUnsaved }: {
@@ -191,18 +211,18 @@ function StageForm({ id, scope, saved, changed, broken, version, repositories, c
       throw e;
     }
   });
-  const origin = broken ? "Zapisanych ustawień nie da się odczytać, więc działają domyślne." : changed ? (scope === null ? "Zmienione przez Ciebie." : "Własne ustawienia tego projektu.") : scope !== null && config.common[id] ? "Takie same jak dla wszystkich projektów." : "Ustawienia domyślne.";
+  const origin = broken ? tr("Zapisanych ustawień nie da się odczytać, więc działają domyślne.", "The saved settings can't be read, so the defaults are used.") : changed ? (scope === null ? tr("Zmienione przez Ciebie.", "Changed by you.") : tr("Własne ustawienia tego projektu.", "This project's own settings.")) : scope !== null && config.common[id] ? tr("Takie same jak dla wszystkich projektów.", "The same as for all projects.") : tr("Ustawienia domyślne.", "Default settings.");
   return (
     <>
       <p>{text}</p>
-      <p className="hint">{origin} Zapisana zmiana działa od razu, a w trwającej pracy od następnego polecenia.</p>
+      <p className="hint">{origin}{tr(" Zapisana zmiana działa od razu, a w trwającej pracy od następnego polecenia.", " A saved change applies right away, and in running work from the next prompt.")}</p>
       <form className="stack" onSubmit={(event) => { event.preventDefault(); save(settings); }}>
-        <div className="buttons"><label className="wf-switch"><input type="checkbox" role="switch" checked={draft.enabled} onChange={(event) => change({ enabled: event.target.checked })} />Krok włączony</label></div>
+        <div className="buttons"><label className="wf-switch"><input type="checkbox" role="switch" checked={draft.enabled} onChange={(event) => change({ enabled: event.target.checked })} />{tr("Krok włączony", "Step on")}</label></div>
         {!draft.enabled ? <p className="hint">{off}</p> : <StageFields draft={draft} change={change} scope={scope} repositories={repositories} shown={shown} />}
         <div className="buttons">
-          <button type="submit" disabled={busy || !dirty}>Zapisz</button>
-          {isTriable(id) && <button type="button" disabled={busy} onClick={() => void run(async () => setTrials(await call("workflow.try", { project: scope, stage: id, settings })))}>Wypróbuj</button>}
-          {(changed || broken) && <ConfirmButton label={scope === null ? "Przywróć domyślne" : "Przywróć wspólne"} confirm="Na pewno?" disabled={busy} onConfirm={() => save(null)} />}
+          <button type="submit" className="primary" disabled={busy || !dirty}>{tr("Zapisz", "Save")}</button>
+          {isTriable(id) && <button type="button" disabled={busy} onClick={() => void run(async () => setTrials(await call("workflow.try", { project: scope, stage: id, settings })))}>{tr("Wypróbuj", "Try it")}</button>}
+          {(changed || broken) && <ConfirmButton label={scope === null ? tr("Przywróć domyślne", "Restore defaults") : tr("Przywróć wspólne", "Restore shared")} confirm={tr("Na pewno?", "Really restore?")} disabled={busy} onConfirm={() => save(null)} />}
         </div>
       </form>
       {trials && <Trials trials={trials} />}
@@ -221,45 +241,45 @@ function StageFields({ draft, change, scope, repositories, shown }: { draft: Set
     );
     return (
       <>
-        <Smart draft={draft} change={change} label="Haiku czyta polecenie" off="Działają same reguły z listy poniżej." />
-        <p className="hint">Listy poniżej działają, gdy Haiku jest wyłączony albo nie odpowie. „Wypróbuj” sprawdza tylko je.</p>
-        {list("continueWords", "Słowa, po których Claude wybiera z planu", "Liczy się tylko początek krótkiego polecenia, na przykład „kontynuuj”.")}
-        {list("nextPhrases", "Zwroty, po których Claude wybiera z planu", "Wystarczą początki słów: „kolejn zada” znajdzie też „kolejne zadanie”.")}
-        {list("taskWords", "Słowa przed numerem zadania", "Na przykład „wykonaj UI-70”.")}
-        {count("vagueWords", "Najdłuższe krótkie polecenie (słowa)", "Dłuższe polecenie czyta Haiku.", 20)}
-        {count("maxOffered", "Ile zadań na liście przy potwierdzaniu", "Najwyżej 30.", 30)}
+        <Smart draft={draft} change={change} label={tr("Haiku czyta polecenie", "Haiku reads the prompt")} off={tr("Działają same reguły z listy poniżej.", "Only the rules from the list below are used.")} />
+        <p className="hint">{tr("Listy poniżej działają, gdy Haiku jest wyłączony albo nie odpowie. „Wypróbuj” sprawdza tylko je.", "The lists below are used when Haiku is off or does not answer. “Try it” checks only them.")}</p>
+        {list("continueWords", tr("Słowa, po których Claude wybiera z planu", "Words after which Claude picks from the plan"), tr("Liczy się tylko początek krótkiego polecenia, na przykład „kontynuuj”.", "Only the beginning of a short prompt counts, for example “kontynuuj” (continue)."))}
+        {list("nextPhrases", tr("Zwroty, po których Claude wybiera z planu", "Phrases after which Claude picks from the plan"), tr("Wystarczą początki słów: „kolejn zada” znajdzie też „kolejne zadanie”.", "The beginnings of words are enough: “kolejn zada” also finds “kolejne zadanie” (next task)."))}
+        {list("taskWords", tr("Słowa przed numerem zadania", "Words before a task number"), tr("Na przykład „wykonaj UI-70”.", "For example “wykonaj UI-70” (do UI-70)."))}
+        {count("vagueWords", tr("Najdłuższe krótkie polecenie (słowa)", "Longest short prompt (words)"), tr("Dłuższe polecenie czyta Haiku.", "Longer prompts are read by Haiku."), 20)}
+        {count("maxOffered", tr("Ile zadań na liście przy potwierdzaniu", "How many tasks to list when confirming"), tr("Najwyżej 30.", "30 at most."), 30)}
       </>
     );
   }
   if ("connectors" in draft) {
     return (
       <>
-        <Smart draft={draft} change={change} label="Haiku dobiera pluginy i łączniki" off="Plugin albo łącznik trafia do pracy tylko wtedy, gdy podasz jego nazwę." />
+        <Smart draft={draft} change={change} label={tr("Haiku dobiera pluginy i łączniki", "Haiku picks plugins and connectors")} off={tr("Plugin albo łącznik trafia do pracy tylko wtedy, gdy podasz jego nazwę.", "A plugin or connector is added only when you name it.")} />
         <Connectors chosen={draft.connectors} shown={shown} onChange={(connectors) => change({ connectors })} />
       </>
     );
   }
   if ("default" in draft) {
     return (
-      <Field label="Model na start" hint={modelText[draft.default].hint}>
+      <Field label={tr("Model na start", "Starting model")} hint={modelText[draft.default].hint}>
         <select value={draft.default} onChange={(event) => change({ default: event.target.value })}>{claudeModels.map((m) => <option key={m} value={m}>{modelText[m].name}</option>)}</select>
       </Field>
     );
   }
-  if ("text" in draft) return <Field label="Tekst" hint={`${draft.text.length} znaków. Każda praca zużywa je z limitu.`}><textarea rows={12} required spellCheck={false} value={draft.text} onChange={(event) => change({ text: event.target.value })} /></Field>;
-  if ("format" in draft) return <Field label="Wzór" hint="{id} to numer zadania, {title} to jego nazwa."><input required maxLength={100} spellCheck={false} value={draft.format} onChange={(event) => change({ format: event.target.value })} /></Field>;
+  if ("text" in draft) return <Field label={tr("Tekst", "Text")} hint={tr(`${draft.text.length} znaków. Każda praca zużywa je z limitu.`, `${draft.text.length} characters. Every task uses them from the limit.`)}><textarea rows={12} required spellCheck={false} value={draft.text} onChange={(event) => change({ text: event.target.value })} /></Field>;
+  if ("format" in draft) return <Field label={tr("Wzór", "Pattern")} hint={tr("{id} to numer zadania, {title} to jego nazwa.", "{id} is the task number, {title} is its name.")}><input required maxLength={100} spellCheck={false} value={draft.format} onChange={(event) => change({ format: event.target.value })} /></Field>;
   if ("commands" in draft) {
     const review = (
       <>
-        <div className="buttons"><label className="wf-switch"><input type="checkbox" role="switch" checked={draft.review} onChange={(event) => change({ review: event.target.checked })} />Osobny Claude sprawdza kompletność</label></div>
-        <p className="hint">{draft.review ? "Szuka niespełnionych wymagań i tego samego błędu w innych miejscach. Zużywa limit Claude po każdej pracy, która coś zmieniła." : "O tym, że praca jest gotowa, decyduje sam wykonawca."}</p>
+        <div className="buttons"><label className="wf-switch"><input type="checkbox" role="switch" checked={draft.review} onChange={(event) => change({ review: event.target.checked })} />{tr("Osobny Claude sprawdza kompletność", "A separate Claude checks completeness")}</label></div>
+        <p className="hint">{draft.review ? tr("Szuka niespełnionych wymagań i tego samego błędu w innych miejscach. Zużywa limit Claude po każdej pracy, która coś zmieniła.", "Looks for unmet requirements and the same mistake in other places. Uses the Claude limit after every task that changed something.") : tr("O tym, że praca jest gotowa, decyduje sam wykonawca.", "The one doing the work decides alone whether it is finished.")}</p>
       </>
     );
-    if (scope !== null) return <>{review}<p className="hint">Polecenia ustawiasz osobno dla każdego repozytorium, w widoku „Wszystkie projekty”.</p></>;
+    if (scope !== null) return <>{review}<p className="hint">{tr("Polecenia ustawiasz osobno dla każdego repozytorium, w widoku „Wszystkie projekty”.", "Commands are set separately for each repository, in the “All projects” view.")}</p></>;
     return (
       <>
         {review}
-        <p className="hint">Polecenie w wierszu, najwyżej pięć. Puste pole: skrypt check albo test z repozytorium. Uruchamiane w kopii pracy, z Twoimi uprawnieniami.</p>
+        <p className="hint">{tr("Polecenie w wierszu, najwyżej pięć. Puste pole: skrypt check albo test z repozytorium. Uruchamiane w kopii pracy, z Twoimi uprawnieniami.", "One command per line, five at most. Empty field: the repository's check or test script. Run in the working copy, with your permissions.")}</p>
         {repositories.map((r) => (
           <label key={r.id}>{projectLabel(r.name)}
             <textarea rows={2} spellCheck={false} value={(draft.commands[r.localPath!] ?? []).join("\n")} onChange={(event) => change({ commands: { ...draft.commands, [r.localPath!]: event.target.value.split("\n") } })} />
@@ -288,17 +308,17 @@ function Connectors({ chosen, shown, onChange }: { chosen: string[]; shown: bool
   const gone = chosen.filter((name) => !list?.some((c) => c.name === name)).map((name) => ({ name, connected: false, tools: 0, readOnly: 0 }));
   return (
     <fieldset className="wf-connectors">
-      <legend>Łączniki, których praca może użyć</legend>
-      {!list && !error && <p className="hint">Pytam Claude Code o łączniki…</p>}
-      {list?.length === 0 && <p className="hint">Konto Claude nie ma łączników. Dodasz je w aplikacji Claude.</p>}
+      <legend>{tr("Łączniki, których praca może użyć", "Connectors the work can use")}</legend>
+      {!list && !error && <p className="hint">{tr("Pytam Claude Code o łączniki…", "Asking Claude Code for connectors…")}</p>}
+      {list?.length === 0 && <p className="hint">{tr("Konto Claude nie ma łączników. Dodasz je w aplikacji Claude.", "The Claude account has no connectors. You can add them in the Claude app.")}</p>}
       {[...(list ?? []), ...gone].map((c) => (
         <label key={c.name}>
           <input type="checkbox" checked={chosen.includes(c.name)} disabled={!c.connected && !chosen.includes(c.name)}
             onChange={(event) => onChange(event.target.checked ? [...chosen, c.name] : chosen.filter((name) => name !== c.name))} />
-          <span>{c.name}<br /><span className="hint">{c.connected ? `narzędzia: ${c.tools}, w tym tylko do odczytu: ${c.readOnly}` : list ? "niepołączony, zaloguj się w aplikacji Claude" : "wybrany"}</span></span>
+          <span>{c.name}<br /><span className="hint">{c.connected ? tr(`narzędzia: ${c.tools}, w tym tylko do odczytu: ${c.readOnly}`, `tools: ${c.tools}, of which read-only: ${c.readOnly}`) : list ? tr("niepołączony, zaloguj się w aplikacji Claude", "not connected, sign in in the Claude app") : tr("wybrany", "selected")}</span></span>
         </label>
       ))}
-      <p className="hint">Odczyt idzie bez pytania, a w trybie ostrożnym za zgodą. Każda zmiana zawsze czeka na Twoją zgodę. Łącznik z cudzymi treściami, na przykład Gmail, może podsunąć Claude’owi czyjeś polecenia.</p>
+      <p className="hint">{tr("Odczyt idzie bez pytania, a w trybie ostrożnym za zgodą. Każda zmiana zawsze czeka na Twoją zgodę. Łącznik z cudzymi treściami, na przykład Gmail, może podsunąć Claude’owi czyjeś polecenia.", "Reading happens without asking, and in cautious mode only with approval. Every change always waits for your approval. A connector with other people's content, for example Gmail, can slip someone else's instructions to Claude.")}</p>
       <ErrorLine text={error} />
     </fieldset>
   );
@@ -315,8 +335,8 @@ function Chips({ label, hint, list, onChange }: { label: string; hint: string; l
   return (
     <fieldset className="wf-chips">
       <legend>{label}</legend>
-      <ul>{list.map((word) => <li key={word}>{word}<button type="button" aria-label={`Usuń „${word}”`} title="Usuń" onClick={() => onChange(list.filter((w) => w !== word))}><Icon name="close" /></button></li>)}</ul>
-      <input value={text} maxLength={60} spellCheck={false} aria-label={`Dodaj: ${label}`} placeholder="Dopisz i naciśnij Enter" onChange={(event) => setText(event.target.value)} onBlur={add}
+      <ul>{list.map((word) => <li key={word}>{word}<button type="button" aria-label={tr(`Usuń „${word}”`, `Remove “${word}”`)} title={tr("Usuń", "Remove")} onClick={() => onChange(list.filter((w) => w !== word))}><Icon name="close" /></button></li>)}</ul>
+      <input value={text} maxLength={60} spellCheck={false} aria-label={tr(`Dodaj: ${label}`, `Add: ${label}`)} placeholder={tr("Dopisz i naciśnij Enter", "Type and press Enter")} onChange={(event) => setText(event.target.value)} onBlur={add}
         onKeyDown={(event) => { if ((event.key === "Enter" || event.key === ",") && !event.nativeEvent.isComposing) { event.preventDefault(); add(); } }} />
       <p className="hint">{hint}</p>
     </fieldset>
@@ -326,15 +346,15 @@ function Chips({ label, hint, list, onChange }: { label: string; hint: string; l
 function Trials({ trials }: { trials: Trial[] }) {
   const different = trials.filter((t) => t.now !== t.tried);
   const same = trials.filter((t) => t.now === t.tried);
-  if (trials.length === 0) return <p className="hint">Nie ma jeszcze poleceń, na których można to sprawdzić.</p>;
+  if (trials.length === 0) return <p className="hint">{tr("Nie ma jeszcze poleceń, na których można to sprawdzić.", "There are no prompts to test this on yet.")}</p>;
   const row = (t: Trial, i: number) => (
     <li key={i}><span className="order" title={t.order}>{t.order.split("\n")[0]}</span><span className="hint">{t.now === t.tried ? t.now : <>{t.now} → <strong>{t.tried}</strong></>}</span></li>
   );
   return (
     <div className="trials" role="status">
-      <p>{different.length === 0 ? `Żadne z ${trials.length} ostatnich poleceń nie poszłoby inaczej.` : `Inaczej poszłoby ${different.length} z ${trials.length} ostatnich poleceń.`} <span className="hint">Sprawdzone na dzisiejszym planie, bez uruchamiania Claude’a.</span></p>
+      <p>{different.length === 0 ? tr(`Żadne z ${trials.length} ostatnich poleceń nie poszłoby inaczej.`, `None of the last ${trials.length} prompts would have gone differently.`) : tr(`Inaczej poszłoby ${different.length} z ${trials.length} ostatnich poleceń.`, `${different.length} of the last ${trials.length} prompts would have gone differently.`)} <span className="hint">{tr("Sprawdzone na dzisiejszym planie, bez uruchamiania Claude’a.", "Checked against today's plan, without running Claude.")}</span></p>
       {different.length > 0 && <ul>{different.map(row)}</ul>}
-      {same.length > 0 && <details><summary>Bez zmian: {same.length}</summary><ul>{same.map(row)}</ul></details>}
+      {same.length > 0 && <details><summary>{tr("Bez zmian: ", "Unchanged: ")}{same.length}</summary><ul>{same.map(row)}</ul></details>}
     </div>
   );
 }

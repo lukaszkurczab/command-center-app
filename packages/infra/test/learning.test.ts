@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { gradeOf, nextTask, reviewOn } from "@command-center/core";
+import { gradeOf, nextTask, progress, reviewOn } from "@command-center/core";
 import { runSuite, type Suite } from "../src/learning/sandbox.ts";
 import { LearningStore } from "../src/learning/store.ts";
 import { tempDir } from "./helpers.ts";
@@ -43,6 +43,11 @@ test("the next task: due reviews first, then the current topic with its prerequi
   assert.equal(reviewOn([{ task: "a", at: now, grade: "failed" }]), "2026-12-21");
   assert.equal(reviewOn([{ task: "a", at: now, grade: "solo" }]), "2026-12-27");
   assert.equal(reviewOn([{ task: "a", at: now, grade: "solo" }, { task: "a", at: now, grade: "solo" }]), "2027-01-03");
+  // Progress: the last attempt decides, topics keep the order of the tasks.
+  assert.deepEqual(progress(tasks, [{ task: "b", at: now, grade: "failed" }, { task: "a", at: now, grade: "solo" }, { task: "a", at: now - day, grade: "failed" }]), {
+    topics: [{ topic: "Arrays", tasks: ["solved", "tried", "new"] }, { topic: "Trees", tasks: ["new"] }],
+    reviews: ["2026-12-21", "2026-12-27"],
+  });
 });
 
 test("attempts are read back from their notes and never overwrite one; a broken task is named", (t) => {

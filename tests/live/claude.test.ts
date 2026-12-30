@@ -2,8 +2,8 @@
 // thousand tokens of the limit; the runtime uses a temporary data directory, so the owner's data is untouched.
 // Run with: COMMAND_CENTER_LIVE_CLAUDE=1 pnpm test:live
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -96,4 +96,57 @@ test("auto mode: the classifier decides about an unclear command, and a push is 
   assert.ok(waiting.messages.some((m: any) => m.kind === "tool_result" && m.text.includes("42")), "the other command ran without a question");
   await r.call("approvals.decide", { id: approvals[0].id, decision: "reject" });
   await wait(run.id, "completed", "failed");
+});
+
+test("a message sent during a command, and one sent as the answer ends, are both read in the same turn", { skip: !live, timeout: 120_000 }, async (t) => {
+  const directory = dataDir(t);
+  const { SdkClaudeProvider } = await import("@command-center/infra");
+  const children = { start: ({ command, args, cwd, env }: any) => spawn(command, args, { cwd, env, stdio: "pipe" }) } as any;
+  const turn = async (prompt: string, when: "tool_call" | "assistant_text") => {
+    const session = new SdkClaudeProvider(children).open({
+      claudePath: join(homedir(), ".local", "bin", "claude"), cwd: directory, model: "haiku", prompt, resume: null, guidance: "", plugins: [], connectors: [],
+      reportProgress() {}, policy: () => ({ decision: "allow", risk: "low", reason: "" }) as any, approve: async () => ({ allow: true }) as any, onDenied() {}, onShot() {}, showResult: () => "", otherTasks: async () => "", startTask: async () => "",
+    });
+    let sent = false;
+    let text = "";
+    let results = 0;
+    try {
+      for await (const event of session.events) {
+        if (event.type === when && !sent) sent = session.send("Change of plan: end your answer with the single word PINEAPPLE.");
+        if (event.type === "assistant_text") text = event.text;
+        if (event.type === "result") results += 1;
+      }
+      return { text, results, unread: session.unread(), late: session.send("too late") };
+    } finally {
+      session.close();
+    }
+  };
+  const [during, atTheEnd] = await Promise.all([
+    turn("Run the shell command `sleep 4` with the Bash tool, then answer with the word FINISHED.", "tool_call"),
+    turn("Answer with the word FINISHED.", "assistant_text"),
+  ]);
+  for (const { text, results, unread, late } of [during, atTheEnd]) {
+    assert.match(text, /PINEAPPLE/);
+    assert.deepEqual([results, unread, late], [1, [], false]);
+  }
+});
+
+test("Claude reads a picture pasted into the message without asking", { skip: !live, timeout: 180_000 }, async (t) => {
+  const directory = dataDir(t);
+  const repo = join(directory, "repo");
+  mkdirSync(repo);
+  git(repo, "init", "-q", "-b", "main");
+  git(repo, "commit", "-q", "--allow-empty", "-m", "first");
+  const r = await start(t, directory, "runtime.ready", { COMMAND_CENTER_TEST_CLAUDE: "" });
+  await r.call("settings.update", { claudePath: join(homedir(), ".local", "bin", "claude") });
+  const repository = await r.call("repositories.connect", { path: repo });
+  const { path } = await r.call("images.save", { image: readFileSync("docs/screenshots/projects.png").toString("base64"), type: "png" });
+  const { id } = await r.call("runs.submit", { repositoryId: repository.id, model: "haiku", prompt: `Jaka nazwa projektu jest największym nagłówkiem na zrzucie? Odpowiedz jednym słowem.\n\nZrzut ekranu: ${path}` });
+  for (;;) {
+    const run = await r.call("runs.get", { id });
+    if (["queued", "starting", "running"].includes(run.status)) { await new Promise((resolve) => setTimeout(resolve, 500)); continue; }
+    assert.equal(run.status, "completed", `${run.status}: ${run.failureMessage}`);
+    assert.match(run.messages.findLast((m: any) => m.kind === "assistant").text, /Zielnik/);
+    return;
+  }
 });

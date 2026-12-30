@@ -1,3 +1,4 @@
+import { tr } from "@command-center/contracts";
 import type { TaskBrief, WorkflowStages } from "@command-center/contracts";
 import { errorMessage } from "../errors.ts";
 import { type AskHaiku, connectorSuffix, type Conversation, pickPlugins, type PluginInfo, readMessage, sortOrder, type TaskCandidate } from "./classify.ts";
@@ -59,7 +60,7 @@ const attempt = async <T>(enabled: boolean, name: string, without: T, problems: 
   try {
     return await work();
   } catch (error) {
-    problems.push(`Etap „${name}” nie zadziałał, więc praca idzie bez niego: ${errorMessage(error)}`);
+    problems.push(tr(`Etap „${name}” nie zadziałał, więc praca idzie bez niego: ${errorMessage(error)}`, `The “${name}” stage did not work, so the task goes on without it: ${errorMessage(error)}`));
     return without;
   }
 };
@@ -68,7 +69,7 @@ const asked = async <T>(problems: Problems, work: () => Promise<T>): Promise<T |
   try {
     return await work();
   } catch (error) {
-    problems.push(`Haiku nie pomógł przy tym poleceniu, więc zdecydowały same reguły: ${errorMessage(error).slice(0, 200)}`);
+    problems.push(tr(`Haiku nie pomógł przy tym poleceniu, więc zdecydowały same reguły: ${errorMessage(error).slice(0, 200)}`, `Haiku could not help with this prompt, so the rules alone decided: ${errorMessage(error).slice(0, 200)}`));
     return null;
   }
 };
@@ -76,7 +77,7 @@ const asked = async <T>(problems: Problems, work: () => Promise<T>): Promise<T |
 /** The plugins a task gets: those its text names, and those that Haiku finds it needs. */
 export async function choosePlugins(text: string, plugins: PrepareSources["plugins"], stage: WorkflowStages["plugins"], ask: AskHaiku | null): Promise<{ plugins: string[]; problems: string[] }> {
   const problems: Problems = [];
-  const known = await attempt<readonly PluginInfo[]>(stage.enabled, "Pluginy", [], problems, plugins);
+  const known = await attempt<readonly PluginInfo[]>(stage.enabled, tr("Pluginy", "Plugins"), [], problems, plugins);
   const picked = stage.smart && ask && known.length > 0 ? await asked(problems, () => pickPlugins(ask, text, known)) : null;
   return { plugins: [...new Set([...pluginsNamed(text, known), ...(picked ?? [])])], problems };
 }
@@ -106,7 +107,7 @@ export async function prepareTask(
   let ask = haiku;
   const problems: Problems = [];
   const { recognize } = stages;
-  const tasks = await attempt(recognize.enabled, "Rozpoznanie zadania", [], problems, sources.tasks);
+  const tasks = await attempt(recognize.enabled, tr("Rozpoznanie zadania", "Task recognition"), [], problems, sources.tasks);
   const ruled = recognizeTask(order, tasks, recognize);
   const task = ruled && ruled !== "plan" ? ruled.task : null;
   const leaveToAgent = (plugins: string[]): TaskBrief => ({
@@ -137,7 +138,7 @@ export async function prepareTask(
   const chosen = await choosePlugins(task ? `${order}\n\n${task.prompt}` : order, sources.plugins, stages.plugins, ask);
   problems.push(...chosen.problems);
   if (ruled === "plan") return leaveToAgent(chosen.plugins);
-  const title = task && (await attempt(stages.title.enabled, "Tytuł", null, problems, () => taskTitle(task, stages.title)));
+  const title = task && (await attempt(stages.title.enabled, tr("Tytuł", "Title"), null, problems, () => taskTitle(task, stages.title)));
   if (!ruled && chosen.plugins.length === 0 && problems.length === 0) return null;
   return { task: task?.id ?? null, title, prompt: task?.prompt ?? null, plugins: chosen.plugins, problems, tasks: [] };
 }

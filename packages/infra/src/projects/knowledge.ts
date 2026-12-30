@@ -4,13 +4,14 @@ import { readdir, readFile, stat } from "node:fs/promises";
 import { basename, dirname, join, relative, sep } from "node:path";
 import type { Agenda, Note, NoteFile, NoteRef, PlanStatus } from "@command-center/contracts";
 import { planStatuses } from "@command-center/contracts";
-import { AppError } from "@command-center/core";
+import { AppError, type Passage } from "@command-center/core";
 import { plain } from "./notes.ts";
 import { withDeadline } from "./reader.ts";
 import type { MeaningStatus, NoteVectors } from "./vectors.ts";
 
 const maxNote = 120_000;
 const maxResults = 50;
+const maxPassage = 2_500;
 const load = (path: string) => withDeadline(path, readFile(path, "utf8"));
 const entries = (path: string) => withDeadline(path, readdir(path, { withFileTypes: true }));
 const title = (path: string) => basename(path, ".md");
@@ -130,6 +131,18 @@ export class KnowledgeReader {
       const snippet = hit >= 0 ? plain(text.slice(from ?? Math.max(0, hit - 50), hit + (from === undefined ? 90 : 140))).replace(/\s+/g, " ").trim().replace(/^#{1,6} /, "") : "";
       return { path: relative(this.#vaults, path), title: title(path), vault, snippet };
     }));
+  }
+
+  /** The best section of each of the notes closest to a question, whole: what an answer is written from. */
+  async passages(question: string, vault?: string, limit = 8): Promise<Passage[]> {
+    if (vault !== undefined && !(await this.vaults()).includes(vault)) return [];
+    await this.#refresh();
+    const best = (await this.#asked(question, vault)).sort((a, b) => b.score - a.score || b.at - a.at).slice(0, limit);
+    return (await Promise.all(best.map(async ({ path, vault, from }) => {
+      const end = this.#index.get(path)?.sections.find((start) => start > from);
+      const text = (await load(path).catch(() => "")).slice(from, end).trim().slice(0, maxPassage);
+      return { path: relative(this.#vaults, path), title: title(path), vault, text };
+    }))).filter((passage) => passage.text !== "");
   }
 
   /** How far the index for search by meaning is. Calls no model. */

@@ -7,10 +7,11 @@ const returnMarkers = [reviewMark, "[Weryfikacja Qwen]"];
 export interface Grants { rerunCi: boolean; push: boolean }
 
 /** Only the owner's words and task card: no pasted log, no question of the app, no return of a check. */
-const ownWords = (asked: string) => asked
+const ownText = (asked: string) => asked
   .replace(/<log>[\s\S]*<\/log>/g, " ") // to the last closing tag, so a log cannot close itself and speak as the owner
   .split("\n\n").filter((part) => !returnMarkers.some((mark) => part.startsWith(mark))).join("\n\n")
-  .replace(/^Pytanie: .*$/gm, " ")
+  .replace(/^Pytanie: .*$/gm, " ");
+const ownWords = (asked: string) => ownText(asked)
   // "CI" stays as written: in lower case "ci" is a Polish pronoun.
   .split(/\bCI\b/).map((part) => part.toLowerCase()).join("CI");
 
@@ -19,6 +20,18 @@ const ciRefused = /(nie (uruchamiaj|odpalaj|puszczaj|ruszaj)|bez (uruchamiania )
 // Only an order: cards speak of "push notifications" and of pushing in passing.
 const pushAsked = /(^|[^\p{L}])(wypchnij|zrób push|pushnij|push do (main|origin))(?!\p{L})/u;
 const pushRefused = /(nie|bez)\s+(rób\s+|robić\s+)?(wypych|wypchn|push)/;
+
+/**
+ * Paths the owner wrote out, from the root or the home folder. In quotes a path may hold spaces, so there both the whole
+ * and its first word are given; the caller keeps what exists. A placeholder (`/work/<name>`) ends the path above it.
+ */
+export function pathsNamedBy(asked: string): string[] {
+  const text = ownText(asked);
+  const start = String.raw`(?<![\w/~.:*>-])(?:~(?=/)|/(?=\w))`;
+  const words = text.match(new RegExp(`${start}[^\\s\`"'„”<>(){}*|;]*`, "g")) ?? [];
+  const quoted = [...text.matchAll(/`([^`\n]+)`|"([^"\n]+)"|„([^”\n]+)”/g)].map((m) => (m[1] ?? m[2] ?? m[3])!.trim()).filter((q) => /^(~\/|\/\w)/.test(q) && !/[<>*{}]/.test(q));
+  return [...new Set([...words, ...quoted].map((path) => path.replace(/[.,:;!?]+$/, "")))];
+}
 
 export function grantsOf(asked: string): Grants {
   const text = ownWords(asked);

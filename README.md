@@ -4,13 +4,13 @@
 
 A personal macOS app I built to run my own work as a solo developer. It drives the Claude Code that is already installed on the machine, asks me before anything risky, has a second agent check every result, and keeps projects, plans, notes and the calendar in one window. All data stays on the Mac.
 
-It is a tool for one user, not a product. The interface is in Polish because that is how I work. The screenshots below show made-up projects: you can open the same view yourself with `pnpm demo`.
+It is a tool for one user, not a product. The interface is in Polish, because that is how I work, or in English: the language is a choice in Settings. The screenshots below show made-up projects: you can open the same view yourself with `pnpm demo:en`.
 
 ![Today: what needs me, running work, plan of the day](docs/screenshots/today.png)
 
 ## What it does
 
-**Work for Claude, under control.** One order is one Claude Code session in its own git worktree, so my checkout is never touched. A policy hook checks every tool call before it runs, so project settings cannot widen it. File writes stay inside the worktree. In the default careful mode only plain reads and simple file changes go through, and everything else (other shell commands, the network, pushing, changes to `.git` or agent settings) waits for my answer. An approval expires after 30 minutes and an unanswered action does not run.
+**Work for Claude, under control.** One order is one Claude Code session in its own git worktree, so my checkout is never touched. Up to four work at once: they are told what the others are doing, hear about it when two of them change the same file, and are merged one at a time. A policy hook checks every tool call before it runs, so project settings cannot widen it. File writes stay inside the worktree. In the default careful mode only plain reads and simple file changes go through, and everything else (other shell commands, the network, pushing, changes to `.git` or agent settings) waits for my answer. An approval expires after 30 minutes and an unanswered action does not run.
 
 ![An approval waiting for an answer](docs/screenshots/approval.png)
 
@@ -30,7 +30,21 @@ It is a tool for one user, not a product. The interface is in Polish because tha
 
 ![Project state, decisions and plan progress](docs/screenshots/projects.png)
 
-Also inside: a local model (Ollama) that only runs when I click, for summarising long logs before they are sent; notes from Obsidian vaults with search, where a question asked in a sentence is also ranked by meaning with a local embedding model (`bge-m3`), measured before it was built: the right note in the first five for 25 of 30 questions, against 18 by words alone (19 against 16 when a vault of 3,300 unrelated notes competes); a day plan built from the calendar; scheduled tasks; spoken conversation with a running session; coding exercises run in a QuickJS sandbox.
+**Questions answered from my own notes.** Search covers my Obsidian vaults. A question asked in a sentence is also ranked by meaning with a local embedding model (`bge-m3`), and Claude can answer it from the sections found, naming its source notes. I measured both on the same 30 questions:
+
+| What was measured | Result |
+| --- | --- |
+| Right note in the first five, words alone | 18 of 30 |
+| Right note in the first five, words and meaning | 25 of 30 |
+| The same with 3,300 unrelated notes added | 19 of 30, against 16 by words alone |
+| Answers from Claude, all vaults searched | 20 of 30 correct, 2 misleading, no invented facts, median 6 s |
+
+Also inside:
+
+- a day plan built from the calendar,
+- scheduled tasks,
+- spoken conversation with a running session,
+- coding exercises run in a QuickJS sandbox.
 
 ## How it is built
 
@@ -62,10 +76,10 @@ pnpm install
 ```
 
 ```bash
-pnpm demo
+pnpm demo:en
 ```
 
-`pnpm demo` opens the real interface in a browser on a fake host with invented data. Nothing is installed, nothing leaves the machine, and no Claude or Ollama is needed. `pnpm demo:shots` retakes the screenshots above.
+`pnpm demo:en` opens the real interface in English, in a browser, on a fake host with invented data; `pnpm demo` opens it in Polish. Nothing is installed, nothing leaves the machine, and no Claude or Ollama is needed. `pnpm demo:shots` retakes the screenshots above.
 
 Building the app itself needs macOS 14.5 or newer, Xcode tools and Rust: `pnpm build:app`, then `pnpm install:app`.
 
@@ -74,7 +88,7 @@ Building the app itself needs macOS 14.5 or newer, Xcode tools and Rust: `pnpm b
 | Command | What it checks |
 | --- | --- |
 | `pnpm check` | types, dependency direction, unit, contract and integration tests, and the Rust host tests. Runs before every `git push` |
-| `pnpm audit:layout` | the real interface in headless Chromium at three window sizes: text outside its frame, contrast, closing of tabs |
+| `pnpm audit:layout` | the real interface in headless Chromium at three window sizes: text outside its frame, contrast, closing of tabs. In English with `pnpm audit:layout --en` |
 | `pnpm test:e2e` | the packaged app |
 | `pnpm check:vaults` | my project vaults, read-only: each start page has a dated state and a list of decisions waiting for me, and the state is no more than three days behind the code and the notes |
 

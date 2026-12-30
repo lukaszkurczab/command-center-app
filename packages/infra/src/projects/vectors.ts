@@ -11,6 +11,11 @@ export const vectorModel = "bge-m3";
 const partChars = 2_000;
 const batch = 16;
 const retryMs = 60_000;
+/**
+ * Meaning ranks only what has vectors, so with few of them it puts chance notes above the right ones. Measured on 30
+ * questions with 40 of 3638 notes ready: the right note in the first eight for 4, against 18 by words alone and 22 with all.
+ */
+const enough = 0.9;
 
 type Embed = (texts: string[]) => Promise<number[][]>;
 /** What the note reader knows about a note: `sections` are where each heading's part starts in its text. */
@@ -28,7 +33,7 @@ const pack = (vector: number[]): Int8Array => {
 /**
  * Vectors of note sections for search by meaning, made by a local model and kept in a file of their own that can be
  * deleted at any time. Nothing is computed until a question is asked: the first one starts the index, which goes on
- * in the background and is saved note by note, and questions asked meanwhile use what is ready.
+ * in the background and is saved note by note. Until nearly all the notes asked about are ready, words alone answer.
  * shortcut: vectors of deleted notes stay in the file (1 kB a section); delete the file to shrink it.
  */
 export class NoteVectors {
@@ -56,11 +61,13 @@ export class NoteVectors {
     return { indexed, total: notes.size, state: Date.now() < this.#retryAt ? "off" : this.#busy ? "working" : "idle" };
   }
 
-  /** Notes by the section closest in meaning to the question, best first; none when the model does not answer. */
+  /** Notes by the section closest in meaning to the question, best first; none when the model does not answer or too few notes are ready. */
   async closest(question: string, notes: ReadonlyMap<string, Known>, vault?: string): Promise<{ path: string; from: number; score: number }[]> {
     if (Date.now() < this.#retryAt) return [];
     this.#start(notes);
-    if (this.#notes.size === 0) return [];
+    const asking = [...notes].filter(([, note]) => vault === undefined || note.vault === vault);
+    const ready = asking.filter(([path, note]) => this.#notes.get(path)?.mtime === note.mtime);
+    if (ready.length === 0 || ready.length < enough * asking.length) return [];
     let asked: Int8Array;
     try {
       asked = pack((await this.#embed([question]))[0]!);
@@ -70,10 +77,9 @@ export class NoteVectors {
     }
     const dims = asked.length, askedSize = Math.hypot(...asked);
     const found: { path: string; from: number; score: number }[] = [];
-    for (const [path, note] of notes) {
-      const stored = this.#notes.get(path);
-      if (!stored || stored.mtime !== note.mtime || stored.vectors.length !== stored.starts.length * dims) continue;
-      if (vault !== undefined && note.vault !== vault) continue;
+    for (const [path] of ready) {
+      const stored = this.#notes.get(path)!;
+      if (stored.vectors.length !== stored.starts.length * dims) continue;
       let best = -1, from = 0;
       for (const [part, start] of stored.starts.entries()) {
         let dot = 0;

@@ -1,3 +1,4 @@
+import { tr } from "@command-center/contracts";
 import type { RunMessage } from "@command-center/contracts";
 
 /** One thing the agent did: the call and what came back, as one line the owner can read. */
@@ -9,14 +10,17 @@ export interface Step {
   detail: string;
   output: string | null;
   status: "ok" | "error" | "denied" | "pending";
+  kind: "read" | "edit" | "run" | "search" | "other";
 }
+
+const kinds: Record<string, Step["kind"]> = { Bash: "run", Read: "read", WebFetch: "read", Write: "edit", Edit: "edit", MultiEdit: "edit", NotebookEdit: "edit", Grep: "search", Glob: "search", WebSearch: "search" };
 
 /** The conversation as it is shown: what was said, and the steps between, gathered together. */
 export type Block = { kind: "say"; key: number; message: RunMessage } | { kind: "steps"; key: number; steps: Step[] };
 
 const base = (path: string) => path.split("/").filter(Boolean).at(-1) ?? path;
 
-export function describe(toolName: string | null, input: string): { title: string; detail: string } {
+export function describe(toolName: string | null, input: string): Pick<Step, "title" | "detail" | "kind"> {
   const get = (key: string) => field(input, key);
   const path = get("file_path") ?? get("path") ?? get("notebook_path");
   const command = get("command");
@@ -24,16 +28,16 @@ export function describe(toolName: string | null, input: string): { title: strin
   const detail = command ?? pattern ?? path ?? get("url") ?? get("query") ?? "";
   const named: Record<string, string | null> = {
     Bash: get("description") ?? command,
-    Read: path && `Czyta ${base(path)}`,
-    Write: path && `Tworzy ${base(path)}`,
-    Edit: path && `Zmienia ${base(path)}`,
-    MultiEdit: path && `Zmienia ${base(path)}`,
-    Grep: pattern && `Szuka „${pattern}”`,
-    Glob: pattern && `Szuka plików ${pattern}`,
-    mcp__command_center__summarize_file: path && `Qwen streszcza ${base(path)}`,
+    Read: path && tr(`Czyta ${base(path)}`, `Reads ${base(path)}`),
+    Write: path && tr(`Tworzy ${base(path)}`, `Creates ${base(path)}`),
+    Edit: path && tr(`Zmienia ${base(path)}`, `Edits ${base(path)}`),
+    MultiEdit: path && tr(`Zmienia ${base(path)}`, `Edits ${base(path)}`),
+    Grep: pattern && tr(`Szuka „${pattern}”`, `Searches for “${pattern}”`),
+    Glob: pattern && tr(`Szuka plików ${pattern}`, `Looks for files ${pattern}`),
+    mcp__command_center__summarize_file: path && tr(`Qwen streszcza ${base(path)}`, `Qwen summarises ${base(path)}`),
   };
-  const title = (named[toolName ?? ""] ?? toolName ?? "Narzędzie").replace(/\s+/g, " ").trim();
-  return { title: title.length > 140 ? `${title.slice(0, 140)}…` : title, detail };
+  const title = (named[toolName ?? ""] ?? toolName ?? tr("Narzędzie", "Tool")).replace(/\s+/g, " ").trim();
+  return { title: title.length > 140 ? `${title.slice(0, 140)}…` : title, detail, kind: kinds[toolName ?? ""] ?? "other" };
 }
 
 export function toBlocks(messages: RunMessage[]): Block[] {
@@ -56,7 +60,7 @@ export function toBlocks(messages: RunMessage[]): Block[] {
         step.status = message.status ?? "ok";
       } else {
         // A refusal by the policy names no call: it is a step of its own.
-        add({ key: message.position, title: `${message.status === "denied" ? "Odmowa" : "Wynik"}: ${message.toolName ?? "narzędzie"}`, detail: "", output: message.text, status: message.status ?? "ok" });
+        add({ key: message.position, title: `${message.status === "denied" ? tr("Odmowa", "Denied") : tr("Wynik", "Result")}: ${message.toolName ?? tr("narzędzie", "tool")}`, detail: "", output: message.text, status: message.status ?? "ok", kind: "other" });
       }
     } else blocks.push({ kind: "say", key: message.position, message });
   }

@@ -6,7 +6,8 @@ const message = (position: number, kind: string, text: string, extra: object = {
   ({ position, turn: 1, kind, text, toolName: null, toolUseId: null, status: null, createdAt: position, ...extra }) as never;
 
 test("a step is named by what it did, with the exact command kept for who wants it", () => {
-  assert.deepEqual(describe("Bash", JSON.stringify({ command: "git status --short", description: "Check the tree" })), { title: "Check the tree", detail: "git status --short" });
+  assert.deepEqual(describe("Bash", JSON.stringify({ command: "git status --short", description: "Check the tree" })), { title: "Check the tree", detail: "git status --short", kind: "run" });
+  assert.deepEqual(["Read", "Edit", "Grep", "TodoWrite", null].map((tool) => describe(tool, "{}").kind), ["read", "edit", "search", "other", "other"]);
   assert.equal(describe("Read", JSON.stringify({ file_path: "/a/b/c.ts" })).title, "Czyta c.ts");
   assert.equal(describe("Grep", JSON.stringify({ pattern: "foo", path: "src" })).title, "Szuka „foo”");
   assert.equal(describe("TodoWrite", "{}").title, "TodoWrite");

@@ -17,10 +17,14 @@ export class SettingsService {
   update(change: { [K in keyof Settings]?: Settings[K] | undefined }): Settings {
     if (change.claudePath) this.#executables.assertExecutable(change.claudePath);
     return this.#services.uow.run((tx) => {
+      if (change.language !== undefined) this.#set(tx, "language", change.language, "user");
       if (change.claudePath !== undefined) this.#set(tx, "claudePath", change.claudePath, "user");
-      if (change.ollamaModel !== undefined) this.#set(tx, "ollamaModel", change.ollamaModel, "user");
       if (change.approvalMode !== undefined) this.#set(tx, "approvalMode", change.approvalMode, "user");
       if (change.autoMerge !== undefined) this.#set(tx, "autoMerge", change.autoMerge, "user");
+      if (change.writeFolders !== undefined) this.#set(tx, "writeFolders", change.writeFolders, "user");
+      if (change.delivery !== undefined) this.#set(tx, "delivery", change.delivery, "user");
+      if (change.mailboxes !== undefined) this.#set(tx, "mailboxes", change.mailboxes, "user");
+      if (change.analytics !== undefined) this.#set(tx, "analytics", change.analytics, "user");
       if (change.dayLimitHours !== undefined) this.#set(tx, "dayLimitHours", change.dayLimitHours, "user");
       if (change.allowRules !== undefined) this.#set(tx, "allowRules", change.allowRules, "user");
       return tx.settings.get();

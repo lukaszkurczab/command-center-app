@@ -1,3 +1,4 @@
+import { tr } from "@command-center/contracts";
 import { javascript } from "@codemirror/lang-javascript";
 import { oneDark } from "@codemirror/theme-one-dark";
 import { indentWithTab } from "@codemirror/commands";
@@ -17,7 +18,7 @@ export function CodeEditor({ id, value, onChange, onRun }: { id: string; value: 
       extensions: [
         keymap.of([{ key: "Mod-Enter", run: () => { latest.current.onRun(); return true; } }, indentWithTab]),
         basicSetup, javascript(), oneDark,
-        EditorView.contentAttributes.of({ "aria-label": "Rozwiązanie" }),
+        EditorView.contentAttributes.of({ "aria-label": tr("Rozwiązanie", "Solution") }),
         EditorView.updateListener.of((update) => { if (update.docChanged) latest.current.onChange(update.state.doc.toString()); }),
       ],
     });

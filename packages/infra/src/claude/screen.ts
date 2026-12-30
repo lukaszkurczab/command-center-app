@@ -1,3 +1,4 @@
+import { tr } from "@command-center/contracts";
 import type { ChildProcess } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -53,6 +54,8 @@ export interface Device { udid: string; name: string; system: string; booted: bo
 const hid: Record<keyof typeof keys, number> = { Enter: 40, Escape: 41, Backspace: 42, Tab: 43, ArrowRight: 79, ArrowLeft: 80, ArrowDown: 81, ArrowUp: 82 };
 /** Nobody asked for a picture for this long: the preview is closed, so what only served it can stop. */
 const unwatchedMs = 10_000;
+/** A task that has not used the browser or the simulator for this long lets another one have it. */
+const idleMs = 3 * 60_000;
 
 /** Takes the last whole JPEG out of what idb streamed; `rest` is the start of the next one. */
 export function takeFrames(data: Buffer): { frame: Buffer | null; rest: Buffer } {
@@ -149,6 +152,8 @@ export class Screen {
   #booting: string | null = null;
   #failed: string | null = null;
   #sessions = 0;
+  /** The task that used each last; `at` is 0 once its session is over. */
+  readonly #users: Partial<Record<"browser" | "ios", { who: string; at: number }>> = {};
   #watched = 0;
   #sweeper: ReturnType<typeof setInterval> | null = null;
   #inputs: Promise<unknown> = Promise.resolve();
@@ -157,7 +162,22 @@ export class Screen {
     this.#children = children;
   }
 
-  async browser(request: BrowserRequest): Promise<Shot> {
+  /**
+   * One task at a time drives the browser, and one the simulator (ADR-109): there is one of each, and two would click on each other's pages.
+   * A task keeps it until its session closes or it has not used it for a while.
+   */
+  #take(what: "browser" | "ios", who: string, fresh: boolean): void {
+    const last = this.#users[what];
+    if (last && last.who !== who) {
+      const name = what === "browser" ? "browser" : "simulator";
+      if (Date.now() - last.at < idleMs) throw new Error(`Another task is using the ${name} right now. Go on with other work and try again in a few minutes; it is free when that task ends or leaves it alone for ${idleMs / 60_000} minutes.`);
+      if (!fresh) throw new Error(`Another task used the ${name} meanwhile, so it no longer shows what you left. Open your page or app again first.`);
+    }
+    this.#users[what] = { who, at: Date.now() };
+  }
+
+  async browser(request: BrowserRequest, who = ""): Promise<Shot> {
+    this.#take("browser", who, request.action === "open");
     const page = await this.#open();
     if (request.width || request.height || request.action === "open") {
       await page.send("Emulation.setDeviceMetricsOverride", { width: request.width ?? 1280, height: request.height ?? 800, deviceScaleFactor: 1, mobile: (request.width ?? 1280) < 600 });
@@ -186,9 +206,10 @@ export class Screen {
     return { png: data, text: page.console.length > 0 ? `Console:\n${page.console.slice(-15).join("\n").slice(0, 3_000)}` : "No console errors." };
   }
 
-  async ios(request: IosRequest): Promise<Shot | string> {
+  async ios(request: IosRequest, who = ""): Promise<Shot | string> {
     const simctl = (...args: string[]) => this.#run("/usr/bin/xcrun", ["simctl", ...args]);
     if (request.action === "list") return (await simctl("list", "devices", "available")).slice(0, 8_000);
+    this.#take("ios", who, ["boot", "open_url", "launch"].includes(request.action));
     if (request.action === "boot") return `Booted: ${await this.#boot(request.device)}`;
     const udid = await this.#target();
     if (request.action === "open_url") await simctl("openurl", udid, request.url ?? "");
@@ -311,20 +332,20 @@ export class Screen {
     let url: string | null = null;
     if (source === "browser") {
       const page = this.#browser?.page;
-      if (!page) note = "Przeglądarka jest zamknięta. Wpisz adres i naciśnij Enter.";
+      if (!page) note = tr("Przeglądarka jest zamknięta. Wpisz adres i naciśnij Enter.", "The browser is closed. Type an address and press Enter.");
       else {
         const { data } = await page.send("Page.captureScreenshot", { format: "jpeg", quality: 70 });
         this.#keep("browser", Buffer.from(data, "base64"));
         url = (await page.send("Runtime.evaluate", { expression: "location.href" })).result.value;
       }
-    } else if (this.#booting) note = "Włączam symulator…";
+    } else if (this.#booting) note = tr("Włączam symulator…", "Starting the simulator…");
     else {
       try {
         if (!this.#stream) await this.#startStream();
         if (this.#latest.ios.seq === after || !this.#latest.ios.data) await this.#nextPicture();
-        if (!this.#latest.ios.data) note = "Czekam na obraz z symulatora…";
+        if (!this.#latest.ios.data) note = tr("Czekam na obraz z symulatora…", "Waiting for a picture from the simulator…");
       } catch (error) {
-        note = this.#failed ?? ((error as Error).message.startsWith("No simulator is booted") ? "Żaden symulator nie jest włączony. Wybierz urządzenie." : (error as Error).message);
+        note = this.#failed ?? ((error as Error).message.startsWith("No simulator is booted") ? tr("Żaden symulator nie jest włączony. Wybierz urządzenie.", "No simulator is running. Choose a device.") : (error as Error).message);
       }
     }
     const latest = this.#latest[source];
@@ -402,7 +423,7 @@ export class Screen {
     if (input.kind === "home") return void (await this.#idb("ui", "button", "--udid", udid, "HOME"));
     if (input.kind === "key") return void (await this.#idb("ui", "key", "--udid", udid, String(hid[input.key])));
     if (input.kind === "text") {
-      if (!/^[\x20-\x7e]*$/.test(input.text)) throw new Error("Symulator przyjmuje tu tylko znaki bez polskich liter. Wpisz je w oknie Simulatora.");
+      if (!/^[\x20-\x7e]*$/.test(input.text)) throw new Error(tr("Symulator przyjmuje tu tylko znaki bez polskich liter. Wpisz je w oknie Simulatora.", "The simulator accepts only characters without Polish letters here. Type them in the Simulator window."));
       return void (await this.#idb("ui", "text", "--udid", udid, "--", input.text));
     }
     const size = await this.#size(udid);
@@ -445,7 +466,8 @@ export class Screen {
   }
 
   /** A session ended. What the owner is looking at stays. */
-  release(): void {
+  release(who = ""): void {
+    for (const user of Object.values(this.#users)) if (user.who === who) user.at = 0;
     this.#sessions--;
     if (this.#sessions <= 0 && Date.now() - this.#watched > unwatchedMs) this.close();
   }

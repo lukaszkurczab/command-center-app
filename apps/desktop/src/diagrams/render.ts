@@ -1,3 +1,4 @@
+import { tr } from "@command-center/contracts";
 import { sanitizeSvg, svgDataUrl } from "./sanitize.ts";
 
 let counter = 0;
@@ -36,6 +37,6 @@ export async function renderDiagram(format: "mermaid" | "svg", source: string): 
     }
   }
   const clean = sanitizeSvg(svg);
-  if (!clean) throw new Error("To nie jest poprawny obraz SVG.");
+  if (!clean) throw new Error(tr("To nie jest poprawny obraz SVG.", "This is not a valid SVG image."));
   return svgDataUrl(clean);
 }

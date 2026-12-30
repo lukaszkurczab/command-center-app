@@ -15,5 +15,5 @@ export default defineConfig(({ mode }) => ({
       { find: "@tauri-apps/plugin-dialog", replacement: here("./mock-dialog.ts") },
     ],
   },
-  server: { port: 5190, strictPort: true, host: "127.0.0.1" },
+  server: { port: Number(process.env["CC_AUDIT_PORT"] ?? 5190), strictPort: true, host: "127.0.0.1" },
 }));

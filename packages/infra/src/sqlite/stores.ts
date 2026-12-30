@@ -9,7 +9,7 @@ import {
 import type { Database, Row } from "./database.ts";
 import { calendarStore } from "./calendar-store.ts";
 import { createClaudeStores } from "./claude-stores.ts";
-import { createHelperStores } from "./helper-stores.ts";
+import { oldJobStore } from "./old-job-store.ts";
 
 class SqliteRepositoryStore implements RepositoryStore {
   readonly #db: Database;
@@ -233,7 +233,7 @@ export class SqliteUnitOfWork implements UnitOfWork {
       events: this.events,
       evidence: new SqliteEvidenceStore(db),
       audit: new SqliteAuditStore(db),
-      ...createHelperStores(db),
+      oldJobs: oldJobStore(db),
       ...createClaudeStores(db),
       calendar: calendarStore(db),
     };

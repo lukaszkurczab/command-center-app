@@ -13,7 +13,8 @@ export interface CalendarBridge {
   calendars(): Promise<{ id: string; title: string; account: string; writable: boolean; exchange: boolean }[]>;
   events(calendarIds: string[], from: number, to: number): Promise<BridgeEvent[]>;
   get(id: string): Promise<BridgeEvent | null>;
-  save(event: { id?: string; calendarId: string; title: string; startAt: number; endAt: number; blockId: string }): Promise<BridgeEvent>;
+  /** `alarm`: the calendar itself alerts at the start, on every device it is on, also while the app is closed. */
+  save(event: { id?: string; calendarId: string; title: string; startAt: number; endAt: number; blockId: string; alarm: boolean }): Promise<BridgeEvent>;
   remove(id: string): Promise<void>;
 }
 

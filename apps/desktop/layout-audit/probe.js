@@ -70,7 +70,8 @@
 
     if (el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 1 && !inScroller(el)) {
       const ox = cs.overflowX;
-      if (cs.textOverflow === "ellipsis" && ox === "hidden") {
+      // A text field always reports "clip", and the ellipsis works there too.
+      if (cs.textOverflow === "ellipsis" && (ox === "hidden" || ox === "clip")) {
         push("truncated", name(el) + snippet(el), { where: name(el), text: snippet(el), by: el.scrollWidth - el.clientWidth, titled: !!el.closest("[title]") });
       } else if (ox === "visible" || ox === "hidden" || ox === "clip") {
         push("spill", name(el), { where: name(el), text: snippet(el), by: el.scrollWidth - el.clientWidth });
@@ -80,6 +81,11 @@
     // A pane scrolls down, never sideways: wider content there is cut off or hidden behind a scrollbar.
     if (el.matches(".pane-body, .view") && el.scrollWidth > el.clientWidth + 1) {
       push("spill", "sideways " + name(el), { where: name(el), text: snippet(el), by: el.scrollWidth - el.clientWidth });
+    }
+
+    // A view taller than the window has to scroll, or its lower part cannot be reached.
+    if (el.matches(".view") && cs.overflowY === "hidden" && el.scrollHeight > el.clientHeight + 1) {
+      push("spill", "unreachable " + name(el), { where: name(el) + " (nie przewija się)", text: snippet(el), by: el.scrollHeight - el.clientHeight });
     }
 
     if (hasOwnText(el) && !inScroller(el)) {

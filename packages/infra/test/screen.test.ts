@@ -69,6 +69,20 @@ test("the owner sees the page live and clicks it, and it stays when the session 
   assert.match((await screen.browser({ action: "screenshot" })).text, /clicked/);
 });
 
+test("one task at a time has the browser, and the next one opens its own page first (ADR-109)", { skip, timeout: 60_000 }, async (t) => {
+  const server = createServer((_q, r) => r.setHeader("content-type", "text/html").end(page)).listen(0);
+  const screen = new Screen({ start: (o: { command: string; args: string[]; env: Record<string, string> }) => spawn(o.command, o.args, { env: o.env, detached: true }) } as never);
+  t.after(() => { screen.close(); server.close(); });
+  const open = { action: "open" as const, url: `http://127.0.0.1:${(server.address() as { port: number }).port}/` };
+  screen.hold(); screen.hold();
+  await screen.browser(open, "a");
+  await assert.rejects(screen.browser(open, "b"), /Another task is using the browser/);
+  screen.release("a");
+  await assert.rejects(screen.browser({ action: "type", text: "x" }, "b"), /Open your page or app again/);
+  await screen.browser(open, "b");
+  await assert.rejects(screen.browser({ action: "screenshot" }, "a"), /Another task is using the browser/);
+});
+
 test("the browser submits a form with Enter and scrolls both ways", { skip, timeout: 60_000 }, async (t) => {
   const server = createServer((_q, r) => r.setHeader("content-type", "text/html").end(page)).listen(0);
   const screen = new Screen({ start: (o: { command: string; args: string[]; env: Record<string, string> }) => spawn(o.command, o.args, { env: o.env, detached: true }) } as never);

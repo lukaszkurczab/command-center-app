@@ -29,10 +29,17 @@ export async function call<M extends RpcMethod>(method: M, params: RpcParams<M>)
   const result = await invoke("rpc", { method, params }).catch((error: unknown) => {
     throw toApiError(error);
   });
-  return rpcMethods[method].result.parse(result) as RpcResult<M>;
+  const read = rpcMethods[method].result.safeParse(result);
+  if (read.success) return read.data as RpcResult<M>;
+  console.error(method, read.error); // the details are for whoever repairs it, not for the screen
+  throw new ApiError("BAD_RESPONSE", `${method}: ${read.error.message}`);
 }
 
 export const getHostState = async (): Promise<HostState> => hostStateSchema.parse(await invoke("host_state"));
+/** A password goes straight to the host's Keychain: never through `rpc`, so never into the runtime's input or a log. */
+export const storeSecret = (name: string, value: string): Promise<void> =>
+  invoke<void>("secret_set", { name, value }).catch((error: unknown) => { throw toApiError(error); });
+export const clearSecret = (name: string): Promise<void> => invoke("secret_clear", { name });
 export const restartRuntime = (): Promise<void> => invoke("restart_runtime");
 
 export const onHostState = (handler: (state: HostState) => void) =>

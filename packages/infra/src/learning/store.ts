@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { difficulties, type Grade, grades } from "@command-center/contracts";
+import { difficulties, type Grade, grades, tr } from "@command-center/contracts";
 import type { PastAttempt, TaskMeta } from "@command-center/core";
 import type { Suite } from "./sandbox.ts";
 
@@ -45,7 +45,7 @@ export class LearningStore {
       const body = text.replace(head, "").trim();
       const starter = /```js starter\n([\s\S]*?)```/.exec(body);
       if (meta["id"] !== id || !meta["topic"] || !difficulty || !starter || !this.suite(id)) {
-        problems.push(`Zadanie ${id}: brakuje id, tematu, trudności, kodu startowego albo testów.`);
+        problems.push(tr(`Zadanie ${id}: brakuje id, tematu, trudności, kodu startowego albo testów.`, `Exercise ${id}: the id, topic, difficulty, starter code or tests are missing.`));
         continue;
       }
       const title = /^#\s+(.*)$/m.exec(body)?.[1] ?? id;

@@ -20,11 +20,18 @@ export const learningViewSchema = z.object({
   hints: z.array(z.string()),
   hintCount: z.number().int(),
   code: z.string(),
-  attempts: z.number().int(),
+  /** How each earlier attempt at this task went, oldest first. */
+  attempts: z.array(gradeSchema),
   /** The day of the earliest coming review, when nothing is due now. */
   upcoming: z.string().nullable(),
   problems: z.array(z.string()),
 });
 export type LearningView = z.infer<typeof learningViewSchema>;
+/** Where the owner stands: every topic with one mark for each of its tasks, and the days on which reviews come due, earliest first. */
+export const learningProgressSchema = z.object({
+  topics: z.array(z.object({ topic: z.string(), tasks: z.array(z.enum(["solved", "tried", "new"])) })),
+  reviews: z.array(z.string()),
+});
+export type LearningProgress = z.infer<typeof learningProgressSchema>;
 export const attemptResultSchema = z.object({ grade: gradeSchema, nextReviewOn: z.string(), report: testReportSchema });
 export type AttemptResult = z.infer<typeof attemptResultSchema>;

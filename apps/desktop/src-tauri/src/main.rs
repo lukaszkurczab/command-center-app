@@ -3,6 +3,7 @@
 
 mod log;
 mod notify;
+mod secrets;
 mod supervisor;
 
 use log::LogFile;
@@ -27,6 +28,17 @@ impl Listener for UiListener {
             let text = |key: &str| message["params"][key].as_str().unwrap_or_default();
             return notify::send(text("title"), text("body"));
         }
+        if message["method"] == "host.secret" {
+            let (app, params) = (self.0.clone(), message["params"].clone());
+            // The Keychain may stop to ask the owner, and this thread is the one that reads the runtime.
+            thread::spawn(move || {
+                let value = params["name"].as_str().filter(|name| secrets::valid(name)).and_then(secrets::get);
+                if let Some(supervisor) = app.try_state::<Supervisor>() {
+                    let _ = supervisor.call("runtime.secret", json!({ "id": params["id"], "value": value }));
+                }
+            });
+            return;
+        }
         let _ = self.0.emit("runtime-notification", message);
     }
 }
@@ -42,6 +54,22 @@ async fn rpc(supervisor: State<'_, Supervisor>, method: String, params: Value) -
         Ok(Ok(result)) => result,
         Ok(Err(_)) => Err(CallError::unavailable()),
         Err(_) => Err(CallError::new("TIMEOUT", "The runtime did not answer in time")),
+    }
+}
+
+/// The password goes from the window straight into the Keychain: it never passes through `rpc`, the runtime's input or a log.
+#[tauri::command]
+fn secret_set(name: String, value: String) -> Result<(), CallError> {
+    if !secrets::valid(&name) || value.is_empty() || value.len() > 8000 {
+        return Err(CallError::new("VALIDATION", "Not a secret this app keeps"));
+    }
+    secrets::set(&name, &value).map_err(|_| CallError { code: "VALIDATION".into(), message: "The Keychain refused the secret".into(), details: Some(json!({ "reason": "mail_keychain" })) })
+}
+
+#[tauri::command]
+fn secret_clear(name: String) {
+    if secrets::valid(&name) {
+        secrets::clear(&name);
     }
 }
 
@@ -106,7 +134,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(quick_add())
-        .invoke_handler(tauri::generate_handler![rpc, host_state, restart_runtime])
+        .invoke_handler(tauri::generate_handler![rpc, host_state, restart_runtime, secret_set, secret_clear])
         .setup(|app| {
             let supervisor = start_supervisor(app.handle())?;
             app.manage(supervisor);

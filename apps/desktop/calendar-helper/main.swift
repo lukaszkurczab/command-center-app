@@ -75,6 +75,7 @@ if command == "save" {
   event.startDate = date("startAt")
   event.endDate = date("endAt")
   event.url = URL(string: blockPrefix + string("blockId"))
+  if input["alarm"] as? Bool == true && !event.hasAlarms { event.addAlarm(EKAlarm(relativeOffset: 0)) }
   do { try store.save(event, span: .thisEvent, commit: true) } catch { fail("save", error.localizedDescription) }
   reply(describe(event))
 }

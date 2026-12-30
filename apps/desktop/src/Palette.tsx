@@ -1,3 +1,4 @@
+import { tr } from "@command-center/contracts";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Icon, type IconName } from "./Icons.tsx";
 
@@ -26,7 +27,7 @@ export function Palette({ items, find, onClose }: { items: PaletteItem[]; find?:
   }, [query]);
   const shown = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    return needle === "" ? items.filter((item) => item.group !== "Zadania z planu") : [...items.filter((item) => `${item.label} ${item.hint ?? ""} ${item.group}`.toLowerCase().includes(needle)), ...found];
+    return needle === "" ? items.filter((item) => item.group !== tr("Zadania z planu", "Tasks from the plan")) : [...items.filter((item) => `${item.label} ${item.hint ?? ""} ${item.group}`.toLowerCase().includes(needle)), ...found];
   }, [items, query, found]);
   useEffect(() => setIndex(0), [query]);
   const choose = (item: PaletteItem | undefined) => {
@@ -36,11 +37,11 @@ export function Palette({ items, find, onClose }: { items: PaletteItem[]; find?:
   };
   return (
     <div className="palette-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
-      <div className="palette" role="dialog" aria-label="Paleta poleceń">
+      <div className="palette" role="dialog" aria-label={tr("Paleta poleceń", "Command palette")}>
         <div className="palette-input">
           <Icon name="search" />
           <input
-            ref={input} type="text" aria-label="Szukaj lub wpisz polecenie" placeholder="Przejdź do widoku, otwórz pracę, zleć nową…" spellCheck={false}
+            ref={input} type="text" aria-label={tr("Szukaj lub wpisz polecenie", "Search or type a command")} placeholder={tr("Przejdź do widoku, otwórz pracę, zleć nową…", "Go to a view, open a task, hand over a new one…")} spellCheck={false}
             value={query} onChange={(event) => setQuery(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "Escape") onClose();
@@ -52,7 +53,7 @@ export function Palette({ items, find, onClose }: { items: PaletteItem[]; find?:
           <kbd>Esc</kbd>
         </div>
         <ul className="palette-list plain" role="listbox">
-          {shown.length === 0 && <li className="empty">Nic nie pasuje.</li>}
+          {shown.length === 0 && <li className="empty">{tr("Nic nie pasuje.", "Nothing matches.")}</li>}
           {shown.map((item, i) => (
             <li key={item.id} role="option" aria-selected={i === index}>
               {(i === 0 || shown[i - 1]!.group !== item.group) && <div className="palette-group">{item.group}</div>}

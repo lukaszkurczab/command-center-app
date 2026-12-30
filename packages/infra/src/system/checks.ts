@@ -2,6 +2,7 @@ import type { ChildProcess } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { tr } from "@command-center/contracts";
 import type { ChildProcesses } from "../process/child-processes.ts";
 
 export interface CheckResult { command: string; ok: boolean; tail: string }
@@ -20,7 +21,8 @@ export function checkCommand(folder: string): string | null {
   return `${manager} run ${script}`;
 }
 
-export async function runCheck(children: ChildProcesses, folder: string, command = checkCommand(folder), timeoutMs = 10 * 60_000): Promise<CheckResult | null> {
+/** The limit only ends tests that hang: a whole suite may take 20 minutes, more with other tasks at work. `signal` ends them at the owner's word. */
+export async function runCheck(children: ChildProcesses, folder: string, command = checkCommand(folder), { timeoutMs = 60 * 60_000, signal }: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<CheckResult | null> {
   if (!command) return null;
   return new Promise((resolve, reject) => {
     const onStarted = (child: ChildProcess) => {
@@ -30,10 +32,18 @@ export async function runCheck(children: ChildProcesses, folder: string, command
       child.stdout?.on("data", keep);
       child.stderr?.on("data", keep);
       // The whole group: a package manager starts its own children.
-      const timer = setTimeout(() => { try { process.kill(-child.pid!, "SIGKILL"); } catch { /* gone */ } }, timeoutMs);
+      const stop = () => { try { process.kill(-child.pid!, "SIGKILL"); } catch { /* gone */ } };
+      let late = "";
+      const timer = setTimeout(() => {
+        late = tr(`Przerwane: nie skończyło się w ${Math.round(timeoutMs / 60_000)} min.\n`, `Stopped: it did not finish within ${Math.round(timeoutMs / 60_000)} min.\n`);
+        stop();
+      }, timeoutMs);
+      signal?.addEventListener("abort", stop, { once: true });
+      if (signal?.aborted) stop();
       child.once("close", (code) => {
         clearTimeout(timer);
-        resolve({ command, ok: code === 0, tail: tail.trim() });
+        signal?.removeEventListener("abort", stop);
+        resolve({ command, ok: code === 0, tail: late + tail.trim() });
       });
     };
     const script = `[ -s "$HOME/.nvm/nvm.sh" ] && . "$HOME/.nvm/nvm.sh" >/dev/null; ${command}`;

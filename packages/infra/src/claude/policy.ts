@@ -1,7 +1,7 @@
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
-import type { ApprovalMode } from "@command-center/contracts";
+import { type ApprovalMode, mockupsFolder, tr } from "@command-center/contracts";
 import type { ConnectorTool, PolicyOutcome, ToolCall } from "@command-center/core";
 import { paidOrLive, shellRules } from "./rules.ts";
 import { splitLine } from "./shell-words.ts";
@@ -18,6 +18,9 @@ const pathKeys = ["file_path", "path", "notebook_path"] as const;
 export const progressTool = "mcp__command_center__report_progress";
 export const browserTool = "mcp__command_center__browser";
 export const iosTool = "mcp__command_center__ios_simulator";
+export const resultTool = "mcp__command_center__show_result";
+export const othersTool = "mcp__command_center__other_tasks";
+export const taskTool = "mcp__command_center__start_task";
 const localHosts = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 /** The real path of a file named relative to the worktree, or null when it leads outside it (symlinks followed). */
@@ -44,6 +47,8 @@ export function createPolicy(
   worktreePath: string, mode: ApprovalMode = "careful", vaultPath?: string, allowed: () => ReadonlySet<string> = () => new Set(),
   rerunCi = false, // the order asks for CI, so starting it again needs no second yes
   connectors: ReadonlyMap<string, ConnectorTool> = new Map(),
+  folders: readonly string[] = [], // the owner's own project folders: read, and written only where `writable` says
+  writable: readonly string[] = [], // folders the owner opened for writing; they count only inside `folders`
 ): (call: ToolCall) => PolicyOutcome {
   const root = realpathSync(worktreePath);
   const vault = vaultPath ? realpathSync(vaultPath) : null;
@@ -54,17 +59,39 @@ export function createPolicy(
   const session = join(homedir(), ".claude", "projects", root.replace(/[^a-zA-Z0-9]/g, "-"));
 
   const ownOutput = (path: string) => path.startsWith(session + sep);
-  const shellKind = (command: string) => classifyShell(command, root, inside, (path) => inside(path) || ownOutput(path));
+  const project = folders.filter((f) => existsSync(f)).map((f) => realpathSync(f));
+  const inProject = (path: string) => project.some((f) => path === f || path.startsWith(f + sep));
+  const opened = writable.map((f) => real(f.replace(/^~(?=\/)/, homedir()))).filter(inProject);
+  // No Git there, so nothing brings a file back: writing and copying in pass, removing and moving go the usual way.
+  const inWritable = (path: string) => opened.some((f) => path.startsWith(f + sep)) && !isSensitive(root, path);
+  /** The owner once answered "always" to reading this folder. */
+  const granted = (path: string) => !secretPlaces.test(path) && [...allowed()].some((key) => key.startsWith(readRule) && (path === key.slice(readRule.length) || path.startsWith(key.slice(readRule.length) + sep)));
+  const open = (path: string) => inside(path) || inVault(path) || inProject(path) || ownOutput(path) || granted(path);
+  const places = [root, ...(vault ? [vault] : []), ...project].join(", ");
+  const lost = (path: string): PolicyOutcome => ({
+    decision: "deny", risk: "high", description: tr(`Poza folderami tej pracy: ${path}`, `Outside this task's folders: ${path}`), resources: [path],
+    reason: `${path} is outside the folders of this run. Allowed: ${places}. Do not search the whole disk or the home folder; name one existing folder or file and the app itself asks the owner to open it. If you do not know where it is, ask for its full path; a plain "yes" in chat opens nothing.`,
+  });
+  /** A folder this run was not given: one card for the owner, whose "always" opens it for every later run. Refused only when there is no such place, or it is the whole home folder or a disk. */
+  const beyond = (paths: string[], description: string): PolicyOutcome => {
+    const folders = paths.map((path) => ({ path, folder: folderToOpen(path) }));
+    const none = folders.find((f) => f.folder === null);
+    if (none) return lost(none.path);
+    const rules = [...new Set(folders.map((f) => f.folder!))].map((folder) => ({ key: readRule + folder, label: tr(`odczyt ${folder.replace(real(homedir()), "~")}`, `reading ${folder.replace(real(homedir()), "~")}`) }));
+    const lasting = !paths.some((path) => secretPlaces.test(path)) && rules.every((r) => r.key.length <= 300 && r.label.length <= 300);
+    return { decision: "ask", risk: "medium", description: `Poza folderami tej pracy: ${description}`, reason: "folder", resources: paths, ...(lasting ? { rules } : {}) };
+  };
+  const shellKind = (command: string) => classifyShell(command, root, /\b(rm|mv)\b/.test(command) ? inside : (path) => inside(path) || inWritable(path), (path) => inside(path) || ownOutput(path));
 
   /** What "always" would cover; empty for anything that is asked about every time. */
   const rulesFor = (toolName: string, input: Record<string, unknown>, asked: PolicyOutcome): NonNullable<PolicyOutcome["rules"]> => {
     if (asked.risk === "critical") return [];
     if (asked.reason === "shell" || asked.reason === "trusted stop") return shellRules(String(input["command"] ?? ""), (part) => shellKind(part) !== null);
-    if (asked.reason === "vault") return [{ key: `vault:${vault}`, label: `zapis w sejfie ${basename(vault!)}` }];
+    if (asked.reason === "vault") return [{ key: `vault:${vault}`, label: tr(`zapis w sejfie ${basename(vault!)}`, `writing in the ${basename(vault!)} vault`) }];
     if (asked.reason !== "network") return [];
-    if (toolName === "WebSearch") return [{ key: "web:search", label: "wyszukiwanie w sieci" }];
+    if (toolName === "WebSearch") return [{ key: "web:search", label: tr("wyszukiwanie w sieci", "web search") }];
     const host = URL.parse(String(input["url"] ?? ""))?.host;
-    return host ? [{ key: `web:${host}`, label: `strony z ${host}` }] : [];
+    return host ? [{ key: `web:${host}`, label: tr(`strony z ${host}`, `pages from ${host}`) }] : [];
   };
 
   const decide = ({ toolName, input }: ToolCall, mode: "careful" | "trusted"): PolicyOutcome => {
@@ -75,36 +102,48 @@ export function createPolicy(
     // Looking at UI (ADR-053): this Mac and the run's own files freely, any other address like every other network call.
     if (toolName === browserTool || toolName === iosTool) {
       const opening = input["action"] === "open" || input["action"] === "open_url";
-      if (!opening) return outcome("allow", "low", "Podgląd ekranu", "looks at a screen");
+      if (!opening) return outcome("allow", "low", tr("Podgląd ekranu", "Screen preview"), "looks at a screen");
       const url = URL.parse(String(input["url"] ?? ""));
-      if (!url) return outcome("deny", "high", "Zły adres", "Give a full URL");
+      if (!url) return outcome("deny", "high", tr("Zły adres", "Invalid address"), "Give a full URL");
       if (url.protocol === "file:") {
         return toolName === browserTool && resolveInside(root, decodeURIComponent(url.pathname))
-          ? outcome("allow", "low", "Podgląd pliku z kopii", "file of the worktree")
-          : outcome("deny", "high", `Plik spoza kopii: ${url.pathname}`, "Only files inside the run's worktree can be opened");
+          ? outcome("allow", "low", tr("Podgląd pliku z kopii", "Preview of a file from the working copy"), "file of the worktree")
+          : outcome("deny", "high", tr(`Plik spoza kopii: ${url.pathname}`, `File outside the working copy: ${url.pathname}`), "Only files inside the run's worktree can be opened");
       }
       const web = url.protocol === "http:" || url.protocol === "https:";
       // A deep link stays on the simulator; a `data:` or `javascript:` address is not a page of this work.
-      if (!web) return toolName === iosTool ? outcome("allow", "low", "Link w symulatorze", "deep link") : outcome("deny", "high", `Adres ${url.protocol}`, "Only http, https and file addresses");
-      if (localHosts.has(url.hostname) || mode === "trusted") return outcome("allow", "low", `Podgląd ${url.host}`, "screen of a page");
-      return outcome("ask", "medium", `Pobranie strony: ${url.href.slice(0, 200)}`, "network", [url.href.slice(0, 200)]);
+      if (!web) return toolName === iosTool ? outcome("allow", "low", tr("Link w symulatorze", "Link in the simulator"), "deep link") : outcome("deny", "high", tr(`Adres ${url.protocol}`, `${url.protocol} address`), "Only http, https and file addresses");
+      if (localHosts.has(url.hostname) || mode === "trusted") return outcome("allow", "low", tr(`Podgląd ${url.host}`, `Preview of ${url.host}`), "screen of a page");
+      return outcome("ask", "medium", tr(`Pobranie strony: ${url.href.slice(0, 200)}`, `Fetch a page: ${url.href.slice(0, 200)}`), "network", [url.href.slice(0, 200)]);
     }
-    if (toolName === progressTool) return outcome("allow", "low", "Postęp zadania", "writes only the step list of this run");
+    if (toolName === progressTool) return outcome("allow", "low", tr("Postęp zadania", "Task progress"), "writes only the step list of this run");
+    if (toolName === othersTool) return outcome("allow", "low", tr("Co robią inne zadania", "What the other tasks are doing"), "reads what the app knows");
+    // Showing a file to the owner reads it: the same places as Read, and the same card for a folder this run was not given.
+    if (toolName === resultTool) {
+      const path = real(isAbsolute(String(input["path"])) ? String(input["path"]) : join(root, String(input["path"])));
+      if (open(path)) return outcome("allow", "low", tr(`Wynik dla właściciela: ${basename(path)}`, `Result for the owner: ${basename(path)}`), "shows a file of this run", [path]);
+      return ownersData(path) ? beyond([path], `show_result ${path}`) : outcome("deny", "high", `show_result: ${path}`, `Path is outside the run's worktree: ${path}`, [path]);
+    }
+    // Another task spends the owner's limit; in trusted mode they chose not to be asked about work inside their projects.
+    if (toolName === taskTool) {
+      const title = String(input["title"] ?? "").slice(0, 120);
+      return outcome(mode === "trusted" ? "allow" : "ask", "medium", tr(`Nowe zadanie: ${title}`, `New task: ${title}`), "starts another task");
+    }
     const connected = connectors.get(toolName);
     if (connected) {
       const what = `${connected.connector}: ${connected.tool}`;
       // ADR-079: what changes something outside this Mac is asked about every time, in every mode; `rulesFor` offers no "always".
-      return connected.readOnly && mode === "trusted" ? outcome("allow", "low", `Odczyt przez łącznik ${what}`, "read-only connector tool")
-        : outcome("ask", connected.readOnly ? "medium" : "high", `Łącznik ${what}`, "connector");
+      return connected.readOnly && mode === "trusted" ? outcome("allow", "low", tr(`Odczyt przez łącznik ${what}`, `Read through the ${what} connector`), "read-only connector tool")
+        : outcome("ask", connected.readOnly ? "medium" : "high", tr(`Łącznik ${what}`, `${what} connector`), "connector");
     }
-    if (toolName.startsWith("mcp__")) return outcome("deny", "high", `Narzędzie zewnętrzne ${toolName}`, "This connector was not given to this run");
+    if (toolName.startsWith("mcp__")) return outcome("deny", "high", tr(`Narzędzie zewnętrzne ${toolName}`, `External tool ${toolName}`), "This connector was not given to this run");
     if (forbidden.has(toolName)) return outcome("deny", "high", toolName, `${toolName} changes things outside this run`);
     if (harmless.has(toolName)) return outcome("allow", "low", toolName, "no side effects");
 
     if (readTools.has(toolName)) {
       const requested = pathKeys.map((key) => input[key]).filter((v): v is string => typeof v === "string");
       const paths = requested.map((p) => real(isAbsolute(p) ? p : join(root, p)));
-      if (paths.length > 0 && paths.every(ownOutput)) return outcome("allow", "low", `${toolName}: własne wyniki tej pracy`, "own session", paths);
+      if (paths.length > 0 && paths.every(ownOutput)) return outcome("allow", "low", tr(`${toolName}: własne wyniki tej pracy`, `${toolName}: this task's own output`), "own session", paths);
     }
 
     if (mode === "trusted") {
@@ -115,37 +154,38 @@ export function createPolicy(
     if (readTools.has(toolName) || writeTools.has(toolName)) {
       const requested = pathKeys.map((key) => input[key]).filter((v): v is string => typeof v === "string");
       const paths = requested.map((p) => real(isAbsolute(p) ? p : join(root, p)));
-      const outside = paths.find((p) => !inside(p) && !inVault(p));
+      const outside = paths.find((p) => !inside(p) && !inVault(p) && !(readTools.has(toolName) ? inProject(p) || granted(p) : inWritable(p)));
+      if (outside && readTools.has(toolName) && paths.every((p) => open(p) || ownersData(p))) return beyond(paths.filter((p) => !open(p)), `${toolName} ${outside}`);
       if (outside) return outcome("deny", "high", `${toolName}: ${outside}`, `Path is outside the run's worktree: ${outside}`, paths);
       if (writeTools.has(toolName)) {
         const sensitive = paths.find((p) => isSensitive(root, p));
-        if (sensitive) return outcome("ask", "high", `Zmiana pliku konfiguracji agenta lub gita: ${sensitive.startsWith(root + sep) ? sensitive.slice(root.length + 1) : sensitive}`, "configuration", paths);
+        if (sensitive) return outcome("ask", "high", tr(`Zmiana pliku konfiguracji agenta lub gita: ${sensitive.startsWith(root + sep) ? sensitive.slice(root.length + 1) : sensitive}`, `Change to an agent or git configuration file: ${sensitive.startsWith(root + sep) ? sensitive.slice(root.length + 1) : sensitive}`), "configuration", paths);
         const note = paths.find(inVault);
-        if (note && mode !== "trusted") return outcome("ask", "medium", `Zapis w sejfie: ${note.slice(vault!.length + 1)}`, "vault", paths);
-        return outcome("allow", "low", `${toolName} w worktree`, "write inside the worktree", paths);
+        if (note && mode !== "trusted") return outcome("ask", "medium", tr(`Zapis w sejfie: ${note.slice(vault!.length + 1)}`, `Write in the vault: ${note.slice(vault!.length + 1)}`), "vault", paths);
+        return outcome("allow", "low", tr(`${toolName} w worktree`, `${toolName} in the worktree`), "write inside the worktree", paths);
       }
-      return outcome("allow", "low", `${toolName} w worktree`, "read inside the worktree", paths);
+      return outcome("allow", "low", tr(`${toolName} w worktree`, `${toolName} in the worktree`), "read inside the worktree", paths);
     }
 
     if (toolName === "Bash") {
       const command = typeof input["command"] === "string" ? input["command"] : "";
       // ADR-028: a few commands that only read, spelled in the plainest way, need no answer from a person.
       const kind = shellKind(command);
-      if (kind === "read") return outcome("allow", "low", `Odczyt w terminalu: ${command.trim()}`, "read-only command", [`cwd: ${root}`]);
+      if (kind === "read") return outcome("allow", "low", tr(`Odczyt w terminalu: ${command.trim()}`, `Read in the terminal: ${command.trim()}`), "read-only command", [`cwd: ${root}`]);
       // ADR-028: changing or removing files inside the worktree is what the run is for, and git keeps the tracked ones.
-      if (kind === "write") return outcome("allow", "medium", `Zmiana plików w worktree: ${command.trim()}`, "file command inside the worktree", [`cwd: ${root}`]);
+      if (kind === "write") return outcome("allow", "medium", tr(`Zmiana plików w worktree: ${command.trim()}`, `File change in the worktree: ${command.trim()}`), "file command inside the worktree", [`cwd: ${root}`]);
       if (rerunCi && splitLine(command.trim())?.every((stages) => stages.every((words, i) => isCiRerun(words) || readsOnly(words, root, inside, i > 0)))) {
-        return outcome("allow", "medium", `Ponowne uruchomienie CI: ${command.trim()}`, "ordered by the owner", [`cwd: ${root}`]);
+        return outcome("allow", "medium", tr(`Ponowne uruchomienie CI: ${command.trim()}`, `CI rerun: ${command.trim()}`), "ordered by the owner", [`cwd: ${root}`]);
       }
       const risk = criticalBash.some((r) => r.test(command)) ? "critical" : highBash.some((r) => r.test(command)) ? "high" : "medium";
       const shown = command.length > 300 ? `${command.slice(0, 300)}…` : command;
-      return outcome("ask", risk, `Polecenie w terminalu: ${shown}`, "shell", [`cwd: ${root}`]);
+      return outcome("ask", risk, tr(`Polecenie w terminalu: ${shown}`, `Terminal command: ${shown}`), "shell", [`cwd: ${root}`]);
     }
     if (toolName === "WebFetch" || toolName === "WebSearch") {
       const target = String(input["url"] ?? input["query"] ?? "");
-      return outcome("ask", "medium", `${toolName === "WebFetch" ? "Pobranie strony" : "Wyszukiwanie w sieci"}: ${target.slice(0, 200)}`, "network", [target.slice(0, 200)]);
+      return outcome("ask", "medium", `${toolName === "WebFetch" ? tr("Pobranie strony", "Fetch a page") : tr("Wyszukiwanie w sieci", "Web search")}: ${target.slice(0, 200)}`, "network", [target.slice(0, 200)]);
     }
-    return outcome("ask", "medium", `Narzędzie ${toolName}`, "unknown tool");
+    return outcome("ask", "medium", tr(`Narzędzie ${toolName}`, `Tool ${toolName}`), "unknown tool");
   };
 
   /**
@@ -155,6 +195,7 @@ export function createPolicy(
    */
   const auto = (call: ToolCall): PolicyOutcome => {
     if (readTools.has(call.toolName) || connectors.has(call.toolName)) return decide(call, "trusted"); // reads anywhere, secrets still asked about
+    if (call.toolName === resultTool || call.toolName === taskTool) return decide(call, "trusted"); // the app's own tools: nothing for the classifier to judge
     const base = decide(call, "careful");
     if (call.toolName === "Bash") {
       const command = typeof call.input["command"] === "string" ? call.input["command"] : "";
@@ -168,11 +209,37 @@ export function createPolicy(
 
   return (call) => {
     const asked = mode === "auto" ? auto(call) : decide(call, mode);
-    if (asked.decision !== "ask") return asked;
+    // What would pass with no person looking must stay in the run's folders; a question still goes to the owner, who may say yes.
+    if ((asked.decision === "allow" || asked.decision === "defer") && (call.toolName === "Bash" || readTools.has(call.toolName))) {
+      const named = call.toolName === "Bash" ? pathsNamed(typeof call.input["command"] === "string" ? call.input["command"] : "", root)
+        : pathKeys.map((key) => call.input[key]).filter((v): v is string => typeof v === "string").map((p) => real(isAbsolute(p) ? p : join(root, p)));
+      const away = named.filter((p) => ownersData(p) && !open(p));
+      if (away.length > 0) return beyond(away, call.toolName === "Bash" ? String(call.input["command"]).slice(0, 300) : `${call.toolName} ${away[0]}`);
+    }
+    if (asked.decision !== "ask" || asked.reason === "folder") return asked;
     const rules = rulesFor(call.toolName, call.input, asked);
     if (rules.length === 0) return asked;
     const known = allowed();
     return rules.every((r) => known.has(r.key)) ? { ...asked, decision: "allow", reason: "allowed always by the owner" } : { ...asked, rules };
+  };
+}
+
+/** Design work the owner has not approved yet: no code, whatever the mode says; in the mockups stage only drafts in their own folder. */
+export function beforeCode(policy: (call: ToolCall) => PolicyOutcome, worktreePath: string, stage: "rules" | "mockups"): (call: ToolCall) => PolicyOutcome {
+  const drafts = join(realpathSync(worktreePath), mockupsFolder) + sep;
+  const careful = createPolicy(worktreePath);
+  return (call) => {
+    if (writeTools.has(call.toolName)) {
+      const paths = pathKeys.map((key) => call.input[key]).filter((v): v is string => typeof v === "string").map((p) => real(isAbsolute(p) ? p : join(worktreePath, p)));
+      if (stage === "mockups" && paths.length > 0 && paths.every((p) => p.startsWith(drafts))) return policy(call);
+    } else if (call.toolName === "Bash") {
+      const plain = careful(call);
+      if (plain.decision === "allow" && plain.reason === "read-only command") return plain;
+    } else return policy(call);
+    return {
+      decision: "deny", risk: "medium", description: tr("Zmiana przed zgodą na projekt", "Change before the design was approved"), resources: [],
+      reason: `The owner has not approved the design yet, so nothing may be changed${stage === "mockups" ? ` outside ${mockupsFolder}/, and only with Write or Edit` : ""}. The shell may only read.`,
+    };
   };
 }
 
@@ -388,6 +455,57 @@ const isCiRerun = ([name, ...args]: string[]) => name === "gh" && new RegExp(`^(
 /** Any other `gh` acts under the owner's login, so it is asked about. A download is checked for where it writes. */
 const ghStop = (rerunCi: boolean) => new RegExp(`\\bgh\\s(?!\\s*(?:${ghRead}|run +download${rerunCi ? `|${ghCi}` : ""})(?![\\w-]))`);
 
+/** Tool folders in the home folder that hold no work of the owner: toolchains, caches, this app's copies. */
+const homeTools = /^(\.[^/]+|Library\/(Caches|pnpm|Developer))(\/|$)/;
+
+/**
+ * True for a place that holds the owner's own things: the home folder (but for tool folders), other disks, and every folder
+ * above the home folder, since walking it walks the home folder too. System folders are not the owner's data.
+ */
+export function ownersData(path: string): boolean {
+  const home = real(homedir());
+  if (path === home || home.startsWith(path.endsWith(sep) ? path : path + sep)) return true;
+  if (path.startsWith(home + sep)) return !homeTools.test(path.slice(home.length + 1));
+  return path === "/Volumes" || path.startsWith("/Volumes/");
+}
+
+const readRule = "read:";
+
+/** What a yes to one path opens: its repository, else its folder, else the file alone; null for no such place, the whole home folder or a whole disk. */
+function folderToOpen(path: string): string | null {
+  const home = real(homedir());
+  const whole = (p: string) => p === home || home.startsWith(p.endsWith(sep) ? p : p + sep) || /^\/Volumes(\/[^/]+)?$/.test(p);
+  if (!existsSync(path) || whole(path)) return null;
+  for (let up = path; !whole(up) && up !== dirname(up); up = dirname(up)) if (existsSync(join(up, ".git"))) return up;
+  const folder = statSync(path).isDirectory() ? path : dirname(path);
+  return whole(folder) ? path : folder;
+}
+
+/** Of the paths the owner wrote, those that open for reading: they exist, hold the owner's own work and no secrets, and are not the whole home folder or a whole disk. */
+export const openedByOwner = (paths: readonly string[]): string[] => paths.map((p) => p.replace(/^~(?=\/)/, homedir())).filter((p) => {
+  const path = real(p);
+  return ownersData(path) && !secretPlaces.test(path) && folderToOpen(path) !== null;
+});
+
+/**
+ * The paths a command line names outright: absolute, from the home folder, or climbing out with `..`; resolved, symlinks followed.
+ * shortcut: reads the text of the command, so a path built by a variable, a script or a program is not seen; this stops an
+ * agent that wanders, not one that hides. Upgrade to the system sandbox of Claude Code when that is needed.
+ */
+export function pathsNamed(command: string, root: string): string[] {
+  const home = homedir();
+  // A heredoc's body is text handed to a program (a script, a message), not arguments: prose in it is no path.
+  const typed = command.replace(/(<<-?\s*(['"]?)(\w+)\2[^\n]*)\n[\s\S]*?\n[ \t]*\3(?=\n|$)/g, "$1");
+  return (typed.match(/(?:"(?:\\[\s\S]|[^"\\])*"|'[^']*'|[^\s;&|()<>"'])+/g) ?? []).flatMap((token) => {
+    const text = token.replace(/["']/g, "").replace(/^[\w-]+=(?=[/~$.])/, "") // `--dir=/x`, `OUT=~/y`
+      .replace(/^(?:~(?=\/|$)|\$HOME(?![\w])|\$\{HOME\})/, home);
+    if (!(text.startsWith("/") || text.startsWith("..")) || /^\/\/|\s/.test(text)) return []; // `//` starts a comment or a URL part
+    const plain = text.replace(/[*?[{$].*$/, ""); // up to the first pattern or variable: what is above it is what gets walked
+    if (plain === "" ) return [];
+    return [real(isAbsolute(plain) ? plain : join(root, plain))];
+  });
+}
+
 /** Where secrets live. Reading them is asked about even in trusted mode. */
 const secretPlaces = /(^|\/)(dev\.commandcenter\.desktop\/data\/learning|\.ssh|\.aws|\.gnupg|\.kube|\.docker|\.claude|\.config\/(gh|gcloud)|Library\/(Keychains|Cookies)|Library\/Application Support\/(Google|Firefox|BraveSoftware|com\.apple\.sharedfilelist))(\/|$)|(^|\/)(\.env(\..+)?|\.netrc|id_(rsa|ed25519)|credentials\.json)$/;
 /** What still asks in trusted mode. Everything else in the shell runs. */
@@ -421,20 +539,20 @@ function trustedOutcome(
     const requested = pathKeys.map((key) => input[key]).filter((v): v is string => typeof v === "string");
     const paths = requested.map((p) => real(isAbsolute(p) ? p : join(root, p)));
     const secret = paths.find((p) => !inside(p) && secretPlaces.test(p));
-    if (secret) return outcome("ask", "high", `Odczyt miejsca z sekretami: ${secret}`, "secrets", paths);
-    return outcome("allow", "low", `${toolName} (tryb zaufany)`, "trusted read", paths);
+    if (secret) return outcome("ask", "high", tr(`Odczyt miejsca z sekretami: ${secret}`, `Read from a place with secrets: ${secret}`), "secrets", paths);
+    return outcome("allow", "low", tr(`${toolName} (tryb zaufany)`, `${toolName} (trusted mode)`), "trusted read", paths);
   }
   if (toolName === "WebFetch" || toolName === "WebSearch") {
-    return outcome("allow", "medium", `${toolName === "WebFetch" ? "Pobranie strony" : "Wyszukiwanie w sieci"} (tryb zaufany)`, "trusted network");
+    return outcome("allow", "medium", toolName === "WebFetch" ? tr("Pobranie strony (tryb zaufany)", "Fetch a page (trusted mode)") : tr("Wyszukiwanie w sieci (tryb zaufany)", "Web search (trusted mode)"), "trusted network");
   }
   if (toolName === "Bash") {
     const command = typeof input["command"] === "string" ? input["command"] : "";
     const shown = command.length > 300 ? `${command.slice(0, 300)}…` : command;
     const stop = trustedStops.find(([pattern]) => pattern.test(command)) ?? (ghStop(rerunCi).test(command) ? ([null, "high"] as const) : undefined);
-    if (stop) return outcome("ask", stop[1], `Polecenie w terminalu: ${shown}`, "trusted stop", [`cwd: ${root}`]);
+    if (stop) return outcome("ask", stop[1], tr(`Polecenie w terminalu: ${shown}`, `Terminal command: ${shown}`), "trusted stop", [`cwd: ${root}`]);
     const outside = destructiveAimedOutside(command, root, inside);
-    if (outside) return outcome("ask", "high", `Polecenie zmienia coś poza worktree (${outside}): ${shown}`, "outside the worktree", [`cwd: ${root}`]);
-    return outcome("allow", "medium", `Polecenie w terminalu (tryb zaufany): ${shown}`, "trusted shell", [`cwd: ${root}`]);
+    if (outside) return outcome("ask", "high", tr(`Polecenie zmienia coś poza worktree (${outside}): ${shown}`, `The command changes something outside the worktree (${outside}): ${shown}`), "outside the worktree", [`cwd: ${root}`]);
+    return outcome("allow", "medium", tr(`Polecenie w terminalu (tryb zaufany): ${shown}`, `Terminal command (trusted mode): ${shown}`), "trusted shell", [`cwd: ${root}`]);
   }
   return null; // writes by the file tools and unknown tools follow the careful rules
 }

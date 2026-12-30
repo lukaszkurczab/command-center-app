@@ -5,7 +5,6 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "n
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
-import { fakeOllama } from "../support/fake-ollama.ts";
 import { killQuietly, waitFor } from "../support/processes.ts";
 import { dataDir, start } from "../support/runtime.ts";
 
@@ -183,16 +182,98 @@ test("interrupt stops the turn and resume continues the same session in the same
   assert.equal(done.turnStartedAt, null);
 });
 
-test("only one Claude process runs at a time", async (t) => {
+test("a message sent while Claude works is read in the same turn, and one it never read is not lost", async (t) => {
   const r = await setup(t);
-  const first = await r.submit("hang one");
-  const second = await r.submit("hello two");
-  await r.status(first.id, "running");
-  assert.equal((await r.call("runs.get", { id: second.id })).status, "queued");
-  assert.equal(r.opens().length, 1);
-  await r.call("runs.interrupt", { id: first.id });
-  await r.status(second.id, "completed");
-  assert.equal(r.opens().length, 2);
+  const texts = (run: any, kind: string) => run.messages.filter((m: any) => m.kind === kind).map((m: any) => m.text);
+
+  const heard = await r.submit("listen to me");
+  await r.status(heard.id, "running");
+  assert.equal((await r.call("runs.send", { id: heard.id, prompt: "use blue" })).run.turns, 1);
+  const done = await r.status(heard.id, "completed");
+  assert.deepEqual(texts(done, "user"), ["listen to me", "use blue"]);
+  assert.ok(texts(done, "assistant").includes("Heard: use blue"));
+  assert.equal(r.opens().length, 1, "no second session");
+
+  const cut = await r.submit("cut short");
+  await r.status(cut.id, "running");
+  await r.call("runs.send", { id: cut.id, prompt: "use green" });
+  await r.status(cut.id, "completed");
+  assert.match(r.opens().at(-1).prompt, /^The previous turn was interrupted[\s\S]*use green$/, "the run that goes on by itself takes the message along");
+
+  const stopped = await r.submit("hang around");
+  await r.status(stopped.id, "running");
+  await r.call("runs.send", { id: stopped.id, prompt: "use red" });
+  await r.call("runs.interrupt", { id: stopped.id });
+  await r.status(stopped.id, "interrupted");
+  await until("the note", async () => texts(await r.call("runs.get", { id: stopped.id }), "system").some((text: string) => text.includes("nie zdążył przeczytać")));
+});
+
+test("four tasks work at once, each in its own copy, and the fifth waits for a free place (ADR-109)", async (t) => {
+  const r = await setup(t);
+  const four = [];
+  for (const name of ["one", "two", "three", "four"]) four.push(await r.submit(`hang ${name}`));
+  const fifth = await r.submit("hello five");
+  const running = await Promise.all(four.map((run) => r.status(run.id, "running")));
+  assert.equal(new Set(running.map((run) => run.worktreePath)).size, 4);
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.equal((await r.call("runs.get", { id: fifth.id })).status, "queued");
+  assert.equal(r.opens().length, 4);
+  await r.call("runs.interrupt", { id: four[2]!.id });
+  await r.status(fifth.id, "completed");
+  assert.equal(r.opens().length, 5);
+  for (const at of [0, 1, 3]) assert.equal((await r.call("runs.get", { id: four[at]!.id })).status, "running", "the others go on");
+});
+
+test("tasks at work on one project know of each other, and hear of it when they change the same file (ADR-109)", async (t) => {
+  const r = await setup(t);
+  const heard = (run: any) => run.messages.filter((m: any) => m.kind === "assistant").map((m: any) => m.text).join("\n");
+  const first = await r.submit("touch shared.txt first");
+  await until("the first edit", async () => (await r.call("runs.get", { id: first.id })).messages.some((m: any) => m.kind === "tool_result"));
+
+  const asking = await r.status((await r.submit("others")).id, "completed");
+  assert.match(heard(asking), /- "touch shared\.txt first": working; branch command-center\/\S+; changed files: shared\.txt/);
+  assert.match(r.opens()[1].prompt, /^others\n\n\[Kontrola wyniku\] Inne zadania:[^]*not the owner[^]*touch shared\.txt first/, "it is told at the start too");
+  assert.deepEqual(asking.messages.filter((m: any) => m.kind === "user").map((m: any) => m.text), ["others"], "not kept as the owner's words");
+
+  const second = await r.submit("touch shared.txt second");
+  for (const [run, other] of [[first, "second"], [second, "first"]] as const) {
+    const done = await r.status(run.id, "completed");
+    assert.match(heard(done), new RegExp(`Heard: \\[Kontrola wyniku\\] Inne zadania: "touch shared\\.txt ${other}" is changing shared\\.txt too`));
+    assert.equal(done.messages.filter((m: any) => m.kind === "system" && m.text.includes("Ten sam plik zmienia teraz")).length, 1);
+  }
+});
+
+test("tasks at work side by side take different tasks of the plan, and each one owns the notes it wrote (ADR-109)", async (t) => {
+  const directory = dataDir(t);
+  const code = join(directory, "code");
+  const vaults = join(directory, "vaults");
+  const cards = join(vaults, "Demo", "docs", "task-details");
+  mkdirSync(join(code, "demo"), { recursive: true });
+  mkdirSync(cards, { recursive: true });
+  writeFileSync(join(vaults, "Demo", "Start.md"), "# Demo\n");
+  for (const n of [0, 1]) writeFileSync(join(cards, `UI-${n}.md`), `---\nstatus: gotowe do startu\n---\n\n# UI-${n} — Card ${n}\n`);
+  git(vaults, "init", "-q"); git(vaults, "config", "user.name", "t"); git(vaults, "config", "user.email", "t@t");
+  git(vaults, "add", "."); git(vaults, "commit", "-q", "-m", "vault");
+  const app = makeRepository(join(code, "demo"), "app");
+  const r = await setup(t, { COMMAND_CENTER_PROJECTS: code, COMMAND_CENTER_VAULTS: vaults }, directory);
+  const connected = await r.call("repositories.connect", { path: app });
+  const order = (prompt: string) => r.call("runs.submit", { repositoryId: connected.id, project: "Demo", prompt });
+
+  const [one, two] = [await order("note one.md"), await order("note two.md")];
+  for (const run of [one, two]) await until("its note", async () => (await r.call("runs.get", { id: run.id })).messages.some((m: any) => m.kind === "tool_result"));
+  for (const run of [one, two]) await r.call("runs.send", { id: run.id, prompt: "go on" });
+  for (const [run, file] of [[one, "one.md"], [two, "two.md"]] as const) {
+    await r.status(run.id, "completed");
+    assert.deepEqual((await r.call("runs.diff", { id: run.id })).vault.files.map((f: any) => f.path), [file]);
+  }
+  await r.call("runs.commitVault", { id: one.id });
+  assert.equal(git(vaults, "status", "--porcelain"), "?? Demo/two.md\n");
+
+  // Both may read the list before either has picked; whoever is second is told and does not get the task.
+  const picks = await Promise.all([order("Wykonaj następne zadanie"), order("Wykonaj następne zadanie")]);
+  const taken = [];
+  for (const run of picks) taken.push((await r.status(run.id, "completed")).plan.task);
+  assert.equal(taken.filter((id) => id === "UI-0").length, 1);
 });
 
 test("the usage limit pauses the whole queue until the reset, then the run continues by itself", async (t) => {
@@ -265,23 +346,13 @@ test("a run needs a connected repository and a prompt", async (t) => {
   const r = await setup(t);
   await assert.rejects(r.call("runs.submit", { repositoryId: "nope", prompt: "x" }), /not connected/);
   await assert.rejects(r.call("runs.submit", { repositoryId: r.repository.id, prompt: "   " }));
+  for (const at of [1, 2, 3]) await r.submit(`hang ${at}`);
   const busy = await r.submit("hang x");
   const waiting = await r.submit("hello y");
   await r.status(busy.id, "running");
   await assert.rejects(r.call("runs.diff", { id: waiting.id }), /no worktree/);
   await r.call("runs.interrupt", { id: busy.id });
   await r.status(waiting.id, "completed");
-});
-
-test("a run asks the local model nothing (ADR-076)", async (t) => {
-  const fake = await fakeOllama(t);
-  const r = await setup(t, { COMMAND_CENTER_TEST_OLLAMA_PORT: String(fake.port) });
-  await until("the local model", async () => (await r.call("ollama.check")).usable || null);
-  const done = await r.status((await r.submit("edit the readme")).id, "completed");
-  assert.equal(done.title, "edit the readme", "the title is the first line of the order");
-  await r.call("runs.resume", { id: done.id, prompt: "and again" });
-  await r.status(done.id, "completed");
-  assert.deepEqual([fake.requests.length, (await r.call("jobs.list")).length], [0, 0]);
 });
 
 // Git refuses a pathspec that names an ignored path, even to exclude it.
@@ -365,18 +436,112 @@ test("changes are not merged when that could lose anything", async (t) => {
 
   writeFileSync(join(repository, "other.txt"), "x\n");
   git(repository, "add", "."); git(repository, "commit", "-q", "-m", "main moved on");
+  const own = git(repository, "rev-parse", "HEAD").trim();
   const moved = await r.call("runs.integrate", { id: done.id });
-  assert.equal(moved.merged, false);
-  assert.match(moved.reason, /poszła dalej/);
-  assert.equal(git(repository, "log", "-1", "--format=%s").trim(), "main moved on", "the branch was not rewritten");
-  assert.match(git(repository, "branch", "--list", "command-center/*"), /command-center\//, "the changes stay on the run's branch");
+  assert.equal(moved.merged, true, moved.reason);
+  assert.equal(git(repository, "rev-parse", "HEAD~1").trim(), own, "the owner's commit stays, the run's goes on top of it");
+  assert.equal(readFileSync(join(repository, "other.txt"), "utf8"), "x\n");
+});
+
+test("two runs that change the same file: the owner is warned, the second one settles the conflict and is merged by the same click", async (t) => {
+  const r = await setup(t);
+  const first = await r.status((await r.submit("write README.md jeden")).id, "completed");
+  const second = await r.status((await r.submit("write README.md dwa")).id, "completed");
+  const notes = async (id: string) => (await r.call("runs.get", { id })).messages.filter((m: any) => m.kind === "system").map((m: any) => m.text).join("\n");
+  await until("the warning", async () => /niescalona praca „write README.md jeden”: README.md/.test(await notes(second.id)));
+  // The check of the result (ADR-084) comes after the warning; a click before its end would race with it.
+  await until("the check", async () => (await r.call("runs.get", { id: second.id })).plan?.review?.state === "passed");
+
+  assert.equal((await r.call("runs.integrate", { id: first.id })).merged, true);
+  const clash = await r.call("runs.integrate", { id: second.id });
+  assert.equal(clash.merged, false);
+  assert.match(clash.reason, /kolidują/);
+  await until("the merge after Claude settled it", async () => (await r.call("runs.get", { id: second.id })).plan?.delivery === "merged");
+  assert.equal(readFileSync(join(r.repositoryPath, "README.md"), "utf8"), "dwa\njeden\n", "nothing of either is lost");
+  assert.match(r.opens().at(-1)!.prompt, /README\.md[^]*conflict markers/);
+  assert.equal(git(r.repositoryPath, "status", "--porcelain"), "");
+});
+
+test("a conflict Claude cannot settle goes back twice, then waits for the owner, and nothing is merged", async (t) => {
+  const r = await setup(t);
+  const run = await r.status((await r.submit("write README.md uparty")).id, "completed");
+  await until("the check", async () => (await r.call("runs.get", { id: run.id })).plan?.review?.state === "passed");
+  writeFileSync(join(r.repositoryPath, "README.md"), "# owner\n");
+  git(r.repositoryPath, "commit", "-q", "-am", "owner went on");
+  await r.call("runs.integrate", { id: run.id });
+  const ended = await until("the last try", async () => {
+    const now = await r.call("runs.get", { id: run.id });
+    return now.status === "completed" && now.messages.some((m: any) => /Po 2 próbach/.test(m.text)) && now;
+  });
+  assert.equal(ended.turns, 3);
+  assert.equal(git(r.repositoryPath, "log", "-1", "--format=%s").trim(), "owner went on");
+  await assert.rejects(r.call("runs.integrate", { id: run.id, skipChecks: true }).then((x: any) => { if (!x.merged) throw new Error("not merged"); }));
+  assert.equal(git(r.repositoryPath, "log", "-1", "--format=%s").trim(), "owner went on");
+});
+
+test("a run can go to another branch, also one open in another folder, and a wrong branch is refused", async (t) => {
+  const r = await setup(t);
+  const folder = join(r.directory, "stage folder");
+  git(r.repositoryPath, "worktree", "add", "-q", "-b", "stage", folder);
+  writeFileSync(join(folder, "stage.txt"), "stage\n");
+  git(folder, "add", "."); git(folder, "commit", "-q", "-m", "stage work");
+  const main = git(r.repositoryPath, "rev-parse", "main");
+  assert.deepEqual((await r.call("repositories.branches", { repositoryId: r.repository.id })).sort(), ["main", "stage"]);
+  await assert.rejects(r.call("runs.submit", { repositoryId: r.repository.id, prompt: "edit", target: "brak" }));
+
+  const run = await r.status((await r.call("runs.submit", { repositoryId: r.repository.id, prompt: "edit", model: "haiku", target: "stage" })).id, "completed");
+  assert.ok(existsSync(join(run.worktreePath, "stage.txt")), "it starts from the chosen branch");
+  const merged = await r.call("runs.integrate", { id: run.id });
+  assert.deepEqual([merged.merged, merged.target], [true, "stage"]);
+  assert.equal(readFileSync(join(folder, "created.txt"), "utf8"), "made by claude\n");
+  assert.equal(git(r.repositoryPath, "rev-parse", "main"), main);
+
+  // Chosen only after the work was done.
+  const late = await r.status((await r.submit("write late.txt x")).id, "completed");
+  assert.deepEqual(Object.values((await r.call("runs.setTarget", { id: late.id, branch: "stage" })).plan.targets), ["stage"]);
+  assert.equal((await r.call("runs.integrate", { id: late.id })).target, "stage");
+  assert.equal(existsSync(join(folder, "late.txt")), true);
+  assert.equal(git(r.repositoryPath, "rev-parse", "main"), main);
+});
+
+test("a follow-up goes before new work and is done over the current target branch", async (t) => {
+  const r = await setup(t);
+  const old = await r.status((await r.submit("write a.txt a")).id, "completed");
+  await until("the check", async () => (await r.call("runs.get", { id: old.id })).plan?.review?.state === "passed");
+  for (const at of [1, 2, 3]) await r.status((await r.submit(`hang ${at}`)).id, "running");
+  const busy = await r.submit("hang on");
+  await r.status(busy.id, "running");
+  const fresh = await r.submit("write b.txt b");
+  await r.call("runs.resume", { id: old.id, prompt: "write c.txt c" });
+  assert.deepEqual((await r.call("runs.list")).slice(3, 6).map((x: any) => x.id), [busy.id, old.id, fresh.id]);
+  writeFileSync(join(r.repositoryPath, "owner.txt"), "o\n");
+  git(r.repositoryPath, "add", "."); git(r.repositoryPath, "commit", "-q", "-m", "owner went on");
+  await r.call("runs.cancel", { id: busy.id });
+  await r.status(fresh.id, "completed");
+  const prompts = r.opens().map((o: any) => o.prompt);
+  assert.match(prompts.at(-2), /^write c\.txt[^]*brought up to it/);
+  assert.match(prompts.at(-1), /^write b\.txt b\n/);
+  assert.ok(existsSync(join(old.worktreePath, "owner.txt")));
+  assert.deepEqual((await r.call("runs.diff", { id: old.id })).files.map((f: any) => f.path).sort(), ["a.txt", "c.txt"]);
+});
+
+test("a reminder whose time has come is sent as a notification and stays open until ticked off", async (t) => {
+  const directory = dataDir(t);
+  const log = join(directory, "notifications.log");
+  const r = await setup(t, { COMMAND_CENTER_TEST_NOTIFY_LOG: log }, directory);
+  const startAt = Date.now() - 60_000;
+  const { id } = await r.call("calendar.saveBlock", { title: "Odnowić klucz", category: "work", startAt, endAt: startAt + 900_000, tz: "Europe/Warsaw", reminder: true });
+  await until("the notification", async () => existsSync(log), 15_000);
+  assert.deepEqual(JSON.parse(readFileSync(log, "utf8").trim()), { title: "Przypomnienie", body: "Odnowić klucz" });
+  assert.deepEqual((await r.call("calendar.reminders")).map((x: any) => x.id), [id]);
+  await r.call("calendar.setReminderDone", { id, done: true });
+  assert.deepEqual(await r.call("calendar.reminders"), []);
 });
 
 test("a notification comes only when it is the owner's turn: an approval, a finished task (ADR-034)", async (t) => {
   const directory = dataDir(t);
   const log = join(directory, "notifications.log");
-  const fake = await fakeOllama(t);
-  const r = await setup(t, { COMMAND_CENTER_TEST_NOTIFY_LOG: log, COMMAND_CENTER_TEST_OLLAMA_PORT: String(fake.port) }, directory);
+  const r = await setup(t, { COMMAND_CENTER_TEST_NOTIFY_LOG: log }, directory);
   const lines = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
   const titles = () => lines().map((n: any) => n.title);
   const first = await r.submit("bash push");
@@ -391,16 +556,12 @@ test("a notification comes only when it is the owner's turn: an approval, a fini
   await r.call("runs.integrate", { id: first.id }); // adds a line to the finished run
   assert.equal(lines().length, 2, "a finished run is not announced twice");
 
-  await r.call("jobs.submit", { task: "classify", source: { kind: "text", text: "a task for the local model alone" } });
-  await until("the owner's local task", async () => (lines().length === 3 ? true : null));
-  assert.equal(titles()[2], "Zadanie gotowe");
-
   await r.call("app.setFocus", { focused: true });
   const second = await r.submit("bash again");
   await until("the second approval", async () => (await r.call("approvals.list"))[0]);
   await r.call("approvals.decide", { id: (await r.call("approvals.list"))[0].id, decision: "reject" });
   await r.status(second.id, "completed");
-  assert.equal(lines().length, 3, "nothing is announced while the window has focus");
+  assert.equal(lines().length, 2, "nothing is announced while the window has focus");
 });
 
 test("the owner's own check decides the merge, a follow-up voids it, and a run can be thrown away", async (t) => {
@@ -420,11 +581,14 @@ test("the owner's own check decides the merge, a follow-up voids it, and a run c
   assert.equal(git(r.repositoryPath, "branch", "--list", "command-center/*"), "");
 
   // Deleting a run that still has its copy takes the copy, the branch and the run with it; the usage stays.
-  const second = await r.status((await r.submit("edit the readme")).id, "completed");
+  const { path: picture } = await r.call("images.save", { image: Buffer.from("picture").toString("base64"), type: "png" });
+  assert.equal(readFileSync(picture, "utf8"), "picture");
+  const second = await r.status((await r.submit(`edit the readme\n\nZrzut ekranu: ${picture}`)).id, "completed");
   await until("the check of the result", async () => (await r.call("runs.get", { id: second.id })).plan?.review?.state === "passed");
   const usage = await r.call("usage.summary");
   await r.call("runs.delete", { id: second.id });
   assert.equal(existsSync(second.worktreePath), false);
+  assert.equal(existsSync(picture), false, "a pasted picture goes with the conversation");
   assert.equal(git(r.repositoryPath, "branch", "--list", "command-center/*"), "");
   await assert.rejects(r.call("runs.get", { id: second.id }));
   assert.deepEqual((await r.call("runs.list")).map((run: { id: string }) => run.id), [done.id]);
@@ -563,6 +727,22 @@ test("a run over a whole project changes, merges and reports each of its reposit
   for (const path of [app, api]) assert.equal(readFileSync(join(path, "created.txt"), "utf8"), "made by claude\n");
 });
 
+test("a project that is only notes runs from the empty folder and still has its vault", async (t) => {
+  const directory = dataDir(t);
+  const code = join(directory, "code");
+  const vaults = join(directory, "vaults");
+  mkdirSync(code, { recursive: true });
+  mkdirSync(join(vaults, "Demo"), { recursive: true });
+  writeFileSync(join(vaults, "Demo", "Start.md"), "# Demo\n");
+  git(vaults, "init", "-q"); git(vaults, "add", "."); git(vaults, "commit", "-q", "-m", "vault");
+  const r = await setup(t, { COMMAND_CENTER_PROJECTS: code, COMMAND_CENTER_VAULTS: vaults }, directory);
+  await assert.rejects(r.call("runs.submit", { repositoryId: r.repository.id, project: "Demo", prompt: "x" }), /not part of this project/);
+  const scratch = await r.call("repositories.scratch");
+  const run = await r.status((await r.call("runs.submit", { repositoryId: scratch.id, project: "Demo", prompt: "project" })).id, "completed");
+  assert.equal(run.repositoryName, "Demo");
+  assert.deepEqual((await r.call("runs.diff", { id: run.id })).vault.files.map((f: any) => f.path), ["plan.md"]);
+});
+
 test("a task without a project runs in an empty folder the app keeps", async (t) => {
   const r = await setup(t);
   const scratch = await r.call("repositories.scratch");
@@ -639,6 +819,24 @@ test("a click merges only after the tests pass, and the owner can still merge an
   assert.equal((await r.call("runs.integrate", { id: run.id, skipChecks: true })).merged, true);
 });
 
+test("the owner can merge without waiting for the tests that are still running", async (t) => {
+  // Behind a click on merge, and on their own.
+  for (const method of ["runs.integrate", "runs.check"]) {
+    const r = await setup(t);
+    writeFileSync(join(r.repositoryPath, "package.json"), JSON.stringify({ scripts: { test: "sleep 300" } }));
+    git(r.repositoryPath, "add", "."); git(r.repositoryPath, "commit", "-q", "-m", "tests");
+    const run = await r.status((await r.submit("edit the readme")).id, "completed");
+    const notes = async (): Promise<string[]> => (await r.call("runs.get", { id: run.id })).messages.map((m: any) => m.text);
+    await r.call(method, { id: run.id });
+    await until("the tests", async () => (await notes()).some((text) => text.includes("uruchamiam npm run test")));
+    assert.equal((await r.call("runs.integrate", { id: run.id, skipChecks: true })).checking, true);
+    await until("the end of the merge", async () => (await notes()).some((text) => /scalone do gałęzi|Nie ma zmian/.test(text)), 30_000);
+    const { plan } = await r.call("runs.get", { id: run.id });
+    assert.ok((await notes()).some((text) => text.includes("testy pominięte")));
+    assert.deepEqual([plan.verification, plan.delivery], [undefined, "merged"], "skipped tests are not passed tests");
+  }
+});
+
 test("a turn that ran out of steps goes on by itself, three times in a row at most (ADR-094)", async (t) => {
   const r = await setup(t);
   const done = await r.status((await r.submit("long 3")).id, "completed");
@@ -690,7 +888,7 @@ test("a series takes one task of the plan after another, each merged before the 
 test("a series ends when the plan has no free task left", async (t) => {
   const r = await planned(t);
   await r.series("Następne zadanie z planu", 9);
-  const last = await until("the third task", async () => (await r.runs())[2]);
+  const last = await until("the third task", async () => (await r.runs())[2], 30_000); // three tasks one after another: over 10 s on a busy machine
   await r.noted(last.id, /Seria skończona, zadań: 3\. W planie nie ma więcej wolnych zadań/);
   assert.equal((await r.runs()).length, 3);
 });
@@ -720,4 +918,161 @@ test("a series stops at failed tests, a missing status line, and when the owner 
   await r.noted(red.id, /Seria stoi: zmiany nie trafiły/);
   assert.equal((await r.runs()).length, 2);
   assert.equal(existsSync(join(r.app, "UI-1.txt")), false);
+});
+
+test("an audit is done once more by a Claude that does not see the first answer, and only once", async (t) => {
+  const r = await setup(t);
+  const order = (prompt: string) => r.call("runs.submit", { repositoryId: r.repository.id, prompt, model: "haiku", kind: "audit" });
+  const { id } = await order("przejrzyj opis");
+  const done = await until("the common report", async () => { const run = await r.call("runs.get", { id }); return run.status === "completed" && run.plan.audit === "done" ? run : null; });
+  assert.equal(done.turns, 2);
+  assert.ok(done.messages.some((m: any) => m.kind === "user" && /Drugie czytanie:[\s\S]*Brakuje opisu/.test(m.text)));
+  const readings = () => readFileSync(join(r.directory, "fake-claude.log"), "utf8").split("\n").filter((l) => l.includes('"review":true'));
+  assert.equal(readings().length, 1);
+  assert.doesNotMatch(readings()[0]!, /Done:/, "the first answer is not shown");
+  await r.call("runs.resume", { id, prompt: "a co z tytułem" });
+  await until("the answer", async () => { const run = await r.call("runs.get", { id }); return run.status === "completed" && run.turns === 3; });
+  assert.equal(readings().length, 1, "a question about the audit is not a new audit");
+
+  const clean = await order("przejrzyj czysto");
+  await until("the empty reading", async () => (await r.call("runs.get", { id: clean.id })).plan.review?.state === "passed");
+  assert.equal((await r.call("runs.get", { id: clean.id })).turns, 1);
+});
+
+test("design work reaches the code only after two yeses, and its mockups are never merged", async (t) => {
+  const r = await setup(t);
+  const { id } = await r.call("runs.submit", { repositoryId: r.repository.id, prompt: "nowy ekran", model: "haiku", kind: "design" });
+  const turn = (n: number) => until(`turn ${n}`, async () => { const run = await r.call("runs.get", { id }); return run.status === "completed" && run.turns === n && run.plan.changed !== undefined ? run : null; });
+  assert.equal((await turn(1)).plan.design, "rules");
+  assert.match(r.opens()[0].guidance, /stage 1/);
+  await r.call("runs.approveStage", { id });
+  const mockups = await turn(2);
+  assert.deepEqual([mockups.plan.design, mockups.plan.changed], ["mockups", false], "the drafts are not a change of the project");
+  assert.ok(existsSync(join(mockups.worktreePath, ".cc-mockups", "a.html")));
+  assert.equal(existsSync(join(mockups.worktreePath, "code.ts")), false);
+  await r.call("runs.approveStage", { id });
+  // `changed` still says what the turn before left until this turn's diff is read.
+  await until("the change in the code", async () => { const { status, turns, plan } = await r.call("runs.get", { id }); return status === "completed" && turns === 3 && plan.design === "code" && plan.changed; });
+  await until("the check", async () => (await r.call("runs.get", { id })).plan.review?.state === "passed");
+  assert.deepEqual((await r.call("runs.diff", { id })).files.map((f: any) => f.path), ["code.ts"]);
+  await assert.rejects(r.call("runs.approveStage", { id }));
+
+  const [item] = (await r.call("runs.get", { id })).plan.review.owner;
+  const checked = await r.call("runs.ownerChecked", { id, item });
+  assert.deepEqual(checked.plan.review.owner, []);
+  await r.call("runs.discard", { id });
+  assert.equal(existsSync(mockups.worktreePath), false);
+});
+
+test("a task shows its results in versions, and starts a task that reports back once and has no rights of its own", async (t) => {
+  const r = await setup(t);
+  const texts = (run: any, kind: string) => run.messages.filter((m: any) => m.kind === kind).map((m: any) => m.text);
+  const started = (id: string) => until("the started task", async () => (await r.call("runs.list")).find((x: any) => x.plan?.parent === id));
+
+  const film = await r.status((await r.submit("render one")).id, "completed");
+  await r.call("runs.resume", { id: film.id, prompt: "render two" });
+  const results = await until("the second version", async () => { const list = await r.call("runs.results", { id: film.id }); return list.length === 2 && list; });
+  assert.deepEqual(results.map((x: any) => [x.name, x.kind, x.title]), [["film.mp4", "video", "cut one"], ["film.mp4", "video", "cut one"]]);
+  const first = await r.call("runs.result", { id: film.id, at: results[1].at, offset: 0 });
+  assert.deepEqual([Buffer.from(first.data, "base64").toString(), first.next], ["render one", null], "the first version outlives the overwrite");
+
+  const parent = await r.submit("delegate ci uruchom CI");
+  const child = await started(parent.id);
+  assert.equal(child.title, "Post");
+  assert.ok(texts(await r.status(child.id, "completed"), "assistant").includes("CI: allow"), "what the owner told the first task holds for the one it started");
+  const back = await until("the report", async () => { const run = await r.call("runs.get", { id: parent.id }); return run.turns === 2 && run.status === "completed" && run; });
+  assert.match(texts(back, "user")[1], /^\[Kontrola wyniku\] Wynik zadania: Post\n[^]*## Post \(changed no files\)\nDone: ci\n/);
+  assert.ok(!texts(back, "user")[1].includes("\n\n"), "no blank line: the owner's words are told from the app's by paragraph");
+
+  const sly = await r.submit("smuggle");
+  const own = await r.status((await started(sly.id)).id, "completed");
+  assert.ok(texts(own, "assistant").includes("CI: ask"), "an order written by Claude is not the owner's word");
+  assert.ok(texts(own, "assistant").some((text: string) => /^Refused: A task started by another task/.test(text)), "one level deep");
+  await until("the second report", async () => (await r.call("runs.get", { id: sly.id })).turns === 2);
+  await r.status(sly.id, "completed");
+  assert.equal((await r.call("runs.get", { id: parent.id })).turns, 2, "a report is handed over once");
+});
+
+/** A `gh` that keeps one pull request over a bare repository; the checks are what the file `checks` says. */
+function fakeGithub(directory: string, repository: string): { gh: string; checks: (state: string) => void; state: () => string | undefined } {
+  const origin = join(directory, "origin.git");
+  git(directory, "init", "-q", "--bare", "-b", "main", origin);
+  git(repository, "remote", "add", "origin", origin);
+  git(repository, "push", "-q", "origin", "main");
+  const [gh, pr, checks] = ["gh", "pr.json", "checks"].map((name) => join(directory, name)) as [string, string, string];
+  writeFileSync(gh, `#!${process.execPath}
+const { execFileSync } = require("node:child_process");
+const { existsSync, readFileSync, writeFileSync } = require("node:fs");
+const git = (...args) => execFileSync("/usr/bin/git", ["-c", "user.name=gh", "-c", "user.email=g@h", "-C", ${JSON.stringify(origin)}, ...args], { encoding: "utf8" }).trim();
+const args = process.argv.slice(2);
+const after = (name) => args[args.indexOf(name) + 1];
+const pr = existsSync(${JSON.stringify(pr)}) ? JSON.parse(readFileSync(${JSON.stringify(pr)}, "utf8")) : null;
+const save = (value) => writeFileSync(${JSON.stringify(pr)}, JSON.stringify(value));
+if (args[1] === "create") { save({ url: "https://github.test/pull/1", state: "OPEN", head: after("--head"), base: after("--base") }); console.log("https://github.test/pull/1"); }
+else if (!pr) process.exit(1);
+else if (args[1] === "view") console.log(JSON.stringify({ ...pr, headRefOid: git("rev-parse", pr.head), isDraft: false, statusCheckRollup: [{ state: readFileSync(${JSON.stringify(checks)}, "utf8") }] }));
+else if (args[1] === "merge") {
+  if (git("rev-parse", pr.head) !== after("--match-head-commit")) process.exit(1);
+  const commit = git("commit-tree", git("merge-tree", "--write-tree", pr.base, pr.head), "-p", pr.base, "-p", pr.head, "-m", "Merge pull request");
+  git("update-ref", "refs/heads/" + pr.base, commit);
+  save({ ...pr, state: "MERGED" });
+}
+`, { mode: 0o755 });
+  const set = (state: string) => writeFileSync(checks, state);
+  set("PENDING");
+  return { gh, checks: set, state: () => (existsSync(pr) ? JSON.parse(readFileSync(pr, "utf8")).state : undefined) };
+}
+
+test("with “PR, then merge” finished work goes through a pull request into the main branch and the owner's folder, only once the checks pass", async (t) => {
+  const directory = dataDir(t);
+  const path = makeRepository(directory);
+  const github = fakeGithub(directory, path);
+  const r = await setup(t, { COMMAND_CENTER_TEST_GH: github.gh }, directory);
+  await r.call("settings.update", { autoMerge: true, delivery: { [r.repository.localPath]: { mode: "pr_merge", branch: null } } });
+  const { id } = await r.submit("edit the readme");
+  const get = () => r.call("runs.get", { id });
+  await until("the pull request", async () => (await get()).plan?.delivery === "pr");
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  assert.deepEqual([github.state(), existsSync(join(path, "created.txt"))], ["OPEN", false], "it waits for the checks");
+
+  github.checks("SUCCESS");
+  await until("the merge", async () => (await get()).plan?.delivery === "pushed");
+  assert.equal(github.state(), "MERGED");
+  assert.ok(existsSync(join(path, "created.txt")));
+  assert.equal(git(path, "rev-parse", "main"), git(join(directory, "origin.git"), "rev-parse", "main"));
+  assert.equal((await r.call("runs.diff", { id })).delivered, "pushed");
+});
+
+test("with “PR, then merge” failed checks leave the pull request open and the main branch alone", async (t) => {
+  const directory = dataDir(t);
+  const path = makeRepository(directory);
+  const github = fakeGithub(directory, path);
+  github.checks("FAILURE");
+  const r = await setup(t, { COMMAND_CENTER_TEST_GH: github.gh }, directory);
+  await r.call("settings.update", { delivery: { [r.repository.localPath]: { mode: "pr_merge", branch: null } } });
+  const { id } = await r.submit("edit the readme");
+  await r.status(id, "completed");
+  assert.match((await r.call("runs.integrate", { id, skipChecks: true })).pr, /pull\/1/);
+  const run = await until("the note", async () => { const now = await r.call("runs.get", { id }); return now.messages.some((m: any) => /PR zostaje otwarty/.test(m.text)) && now; });
+  assert.deepEqual([run.plan.delivery, github.state(), existsSync(join(path, "created.txt"))], ["pr", "OPEN", false]);
+});
+
+test("a question to the notes is answered with its source, and nothing is sent without a subscription or a matching note", async (t) => {
+  const directory = dataDir(t);
+  const vaults = join(directory, "vaults");
+  mkdirSync(join(vaults, "Demo"), { recursive: true });
+  writeFileSync(join(vaults, "Demo", "Ogród.md"), "# Ogród\nPomidory sadzimy w maju.\n");
+  const r = await setup(t, { COMMAND_CENTER_VAULTS: vaults }, directory);
+  const asked = () => { const log = join(directory, "fake-claude.log"); return existsSync(log) ? readFileSync(log, "utf8").split("\n").filter((l) => l.includes("<fragments>")) : []; };
+  assert.deepEqual(await r.call("notes.ask", { question: "Kiedy sadzimy pomidory?" }), { answer: "Z notatek.", sources: [{ path: "Demo/Ogród.md", title: "Ogród", vault: "Demo" }] });
+  assert.match(asked()[0]!, /Pomidory sadzimy w maju/);
+  assert.deepEqual(await r.call("notes.ask", { question: "Ile kosztuje rower?" }), { answer: null, sources: [] });
+  assert.equal(asked().length, 1, "no note fits, so Claude is not asked");
+  const { error } = await r.request("notes.ask", { question: "Kiedy sadzimy pomidory, awaria notatek?" });
+  assert.deepEqual([error.data.code, error.data.details.reason], ["CLAUDE_UNAVAILABLE", "no_answer"]);
+
+  const unpaid = dataDir(t);
+  const refused = await setup(t, { COMMAND_CENTER_VAULTS: vaults, COMMAND_CENTER_FAKE_NO_SUBSCRIPTION: "1" }, unpaid);
+  assert.equal((await refused.request("notes.ask", { question: "Kiedy sadzimy pomidory?" })).error.data.code, "CLAUDE_UNAVAILABLE");
+  assert.ok(!existsSync(join(unpaid, "fake-claude.log")) || !readFileSync(join(unpaid, "fake-claude.log"), "utf8").includes("<fragments>"));
 });

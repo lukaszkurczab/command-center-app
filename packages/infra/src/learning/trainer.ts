@@ -1,5 +1,5 @@
-import type { AttemptResult, LearningView, TestReport } from "@command-center/contracts";
-import { AppError, gradeOf, nextTask, reviewOn } from "@command-center/core";
+import type { AttemptResult, LearningProgress, LearningView, TestReport } from "@command-center/contracts";
+import { AppError, gradeOf, nextTask, progress, reviewOn } from "@command-center/core";
 import type { SolutionRunner } from "./runner.ts";
 import type { LearningStore, Session, Task } from "./store.ts";
 
@@ -18,8 +18,12 @@ export class Trainer {
   next(skip: readonly string[] = []): LearningView {
     const { tasks, problems } = this.#store.tasks();
     const { task, upcoming } = nextTask(tasks, this.#store.attempts(), this.#now(), skip);
-    if (!task) return { task: null, hints: [], hintCount: 0, code: "", attempts: 0, upcoming, problems };
+    if (!task) return { task: null, hints: [], hintCount: 0, code: "", attempts: [], upcoming, problems };
     return this.#view(task, this.#session(task), problems);
+  }
+
+  progress(): LearningProgress {
+    return progress(this.#store.tasks().tasks, this.#store.attempts());
   }
 
   draft(id: string, code: string): void {
@@ -58,7 +62,7 @@ export class Trainer {
     return {
       task: { id: task.id, title: task.title, topic: task.topic, difficulty: task.difficulty, statement: task.statement, estimatedMinutes: task.estimatedMinutes },
       hints: hints.slice(0, session.help), hintCount: hints.length, code: session.code ?? task.starter,
-      attempts: this.#store.attempts().filter((a) => a.task === task.id).length, upcoming: null, problems,
+      attempts: this.#store.attempts().filter((a) => a.task === task.id).sort((a, b) => a.at - b.at).map((a) => a.grade), upcoming: null, problems,
     };
   }
 

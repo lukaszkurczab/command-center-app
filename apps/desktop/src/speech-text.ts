@@ -22,7 +22,7 @@ const sounds: Record<string, string> = {
   once: "łans", setup: "setap", login: "login", logout: "logaut", feature: "ficzer", issue: "iszju",
   state: "stejt", default: "difolt", settings: "setings", schema: "skima", type: "tajp", debug: "dibag",
   timeout: "tajmaut", webhook: "łebhuk", pipeline: "pajplajn", job: "dżob", jobs: "dżobs", run: "ran",
-  runs: "rans", gate: "gejt", guard: "gard", health: "helf", Claude: "Klod", Qwen: "Kłen",
+  runs: "rans", gate: "gejt", guard: "gard", health: "helf", Claude: "Klod",
   Whisper: "Łisper", Codex: "Kodeks", Fable: "Fejbl", GitHub: "githab", Google: "gugl", Apple: "epl",
   iPhone: "ajfon", Firebase: "fajerbejs", README: "ridmi", AGENTS: "ejdżents", React: "riakt", Expo: "ekspo",
   Native: "nejtiw", JavaScript: "dżawaskrypt", TypeScript: "tajpskrypt", SQLite: "es kju lajt", LeetCode: "litkołd", MVP: "em wi pi",

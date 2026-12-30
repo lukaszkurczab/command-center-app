@@ -1,10 +1,8 @@
 import type {
-  Approval, ChangedFile, ClaudeProviderStatus, DomainEvent, Escalation, Evidence, HelperTask, JobDetail, JobSource, LocalModelStatus, NewDomainEvent, Repository,
-  Integration, PushResult, RoutingDecision, RunDiff, RunMessage, ModelStats, Settings, PlanStep, GuessCounts, RunPlan, UsageRow, WorkflowConfig, WorkflowVersion
+  Approval, ClaudeProviderStatus, DomainEvent, Evidence, NewDomainEvent, Repository,
+  Integration, PushResult, RunDiff, RunMessage, Settings, PlanStep, GuessCounts, RunPlan, UsageDay, UsageRow, WorkflowConfig, WorkflowVersion
 } from "@command-center/contracts";
 import type { PolicyOutcome, Run, UsageTurn } from "./claude/run.ts";
-import type { Job, LocalUsage } from "./helper/job.ts";
-import type { ChatMessage } from "./helper/prompts.ts";
 
 export interface Clock {
   now(): number;
@@ -53,90 +51,20 @@ export interface AuditStore {
   insert(record: AuditRecord): void;
 }
 
-export interface JobStore {
-  insert(job: Job, input: string): void;
-  /** Read separately: inputs are up to a million characters long. */
-  input(id: string): string;
-  /** Same rule as `RepositoryStore.update`: the stored version must be one lower. */
-  update(job: Job): void;
-  setAttempts(id: string, attempts: number): void;
-  get(id: string): Job | null;
-  /** Unfinished jobs first, then the newest finished ones. */
-  listRecent(finishedLimit: number): Job[];
-  nextQueued(): Job | null;
-  runningIds(): string[];
-  /** Jobs queued before `before` that still have their content, except a running one. */
-  expiredIds(before: number): string[];
-  /** Deletes title, input, facts, result and failure message for good. */
-  purgeContent(id: string, now: number): void;
-  /** Takes a job the owner deleted out of every list and `get`; the row stays for the usage that points at it. */
-  hide(id: string, now: number): void;
-}
-
-/** Append-only: an override is a new decision, and the latest one counts. */
-export interface RoutingStore {
-  insert(id: string, jobId: string, task: HelperTask, decision: RoutingDecision): void;
-  current(jobId: string): RoutingDecision;
-  history(jobId: string): RoutingDecision[];
-}
-
-export interface EscalationStore {
-  insert(jobId: string, escalation: Escalation): void;
-  /** The latest proposal of the job. */
-  ofJob(jobId: string): Escalation | null;
-  dismiss(id: string, now: number): void;
-}
-
-export interface UsageRecord extends LocalUsage {
-  id: string;
-  jobId: string;
-  model: string;
-  source: "local_runtime";
-  measuredAt: number;
-}
-export interface UsageStore {
-  insert(record: UsageRecord): void;
-  ofJob(jobId: string): JobDetail["usage"];
-  modelOfJob(jobId: string): string | null;
-}
-
-/** One answer (or failure) of the local model, for finding what is slow (ADR-065). */
-export interface ModelCall {
-  id: string; model: string; purpose: string; at: number; loadMs: number; promptMs: number; evalMs: number;
-  inputTokens: number; outputTokens: number; formatOk: boolean; error: string | null;
-}
-export interface ModelCallStore {
-  insert(call: ModelCall): void;
-  stats(since: number): ModelStats;
-}
-
-export interface StoredProvider {
-  id: string;
-  version: number;
-  status: LocalModelStatus["status"];
-  detectedVersion: string | null;
-  reason: string | null;
-}
-export interface ModelInfo {
-  name: string;
-  contextWindow: number | null;
-  capabilities: string[];
-}
-export interface ProviderStore {
-  getOllama(): StoredProvider | null;
-  save(provider: StoredProvider, testedVersion: string, now: number): void;
-  /** Models that are no longer listed become unavailable; usage records still point at them. */
-  saveModels(providerId: string, models: readonly ModelInfo[], newId: () => string): void;
+/** Tasks of the local model that was removed (ADR-105). Nothing adds to them. */
+export interface OldJobStore {
+  /** Deletes title, input, facts, result and failure message of tasks queued before `before` for good; returns how many it emptied. */
+  purgeExpired(before: number, now: number): number;
 }
 
 export interface RunStore {
   insert(run: Run): void;
-  /** Same rule as `JobStore.update`: the stored version must be one lower. */
+  /** Same rule as `RepositoryStore.update`: the stored version must be one lower. */
   update(run: Run): void;
   get(id: string): Run | null;
   /** Unfinished runs first, then the newest finished ones. */
   listRecent(finishedLimit: number): Run[];
-  nextQueued(): Run | null;
+  nextQueued(except: string[]): Run | null;
   activeIds(): string[];
   /** Completed, failed and cancelled runs that still have their copy of the files. */
   finishedWithWorktree(): Run[];
@@ -146,11 +74,6 @@ export interface RunStore {
   delete(id: string, now: number): void;
   /** Read separately: a prompt can be 200 000 characters long. */
   promptOf(id: string): string | null;
-}
-
-/** Jobs the local model did for Claude runs until ADR-076. Nothing adds to it; it keeps them out of the owner's own tasks. */
-export interface RunHelperStore {
-  ofJob(jobId: string): { runId: string } | null;
 }
 
 export interface MessageStore {
@@ -208,6 +131,8 @@ export interface RunUsageStore {
   /** Our own counter: only runs started here, `provider_reported`. */
   /** Turns since `time`, per project and model. */
   summary(time: number): UsageRow[];
+  /** Tokens since `time`, per day of the machine's own time zone. */
+  daily(time: number): UsageDay[];
   since(time: number): { turns: number; inputTokens: number; outputTokens: number };
 }
 
@@ -219,22 +144,16 @@ export interface ClaudeProviderStore {
 import type { CalendarStore } from "./calendar/types.ts";
 
 export interface Transaction {
-  runPlans: { get(runId: string): RunPlan | null; put(runId: string, plan: RunPlan): void; guesses(): GuessCounts };
+  runPlans: { get(runId: string): RunPlan | null; put(runId: string, plan: RunPlan): void; guesses(): GuessCounts; /** Ids of the runs this run started. */ startedBy(runId: string): string[] };
   calendar: CalendarStore;
   runs: RunStore;
   messages: MessageStore;
-  runHelpers: RunHelperStore;
   approvals: ApprovalStore;
   queue: QueueStore;
   quota: QuotaStore;
   runUsage: RunUsageStore;
   claudeProvider: ClaudeProviderStore;
-  jobs: JobStore;
-  routing: RoutingStore;
-  escalations: EscalationStore;
-  usage: UsageStore;
-  modelCalls: ModelCallStore;
-  providers: ProviderStore;
+  oldJobs: OldJobStore;
   repositories: RepositoryStore;
   settings: SettingsStore;
   workflow: WorkflowStore;
@@ -263,52 +182,6 @@ export interface ExecutableInspector {
   /** Throws AppError VALIDATION unless `path` is an absolute path to an executable file. */
   assertExecutable(path: string): void;
   findClaude(): string[];
-}
-
-export interface InputReader {
-  /** Text of the job and a short title for the list. Files are read once; later changes do not matter. */
-  read(source: JobSource): { text: string; title: string };
-}
-
-export interface GitInspector {
-  /** Uncommitted and untracked files compared with HEAD. */
-  changedFiles(repositoryPath: string): Promise<{ files: ChangedFile[]; omitted: number }>;
-}
-
-export interface ChatRequest {
-  model: string;
-  messages: ChatMessage[];
-  format: Record<string, unknown>;
-  think: boolean;
-  options: { num_ctx: number; num_predict: number; temperature: number; seed: number };
-}
-export interface ChatAnswer {
-  /** As Ollama measured them; a cold start shows in `loadMs`. */
-  timings: { loadMs: number; promptMs: number; evalMs: number };
-  content: string;
-  doneReason: string | null;
-  usage: LocalUsage;
-}
-
-/** `unavailable`: the service or the model is gone and the job can wait. `failed`: this request was refused. */
-export class LocalModelError extends Error {
-  readonly kind: "unavailable" | "failed";
-  constructor(kind: "unavailable" | "failed", message: string, options?: ErrorOptions) {
-    super(message, options);
-    this.kind = kind;
-  }
-}
-
-export interface LocalModel {
-  /** Version the contract fixtures were recorded with. */
-  readonly testedVersion: string;
-  version(): Promise<string>;
-  listModels(): Promise<string[]>;
-  loadedModels(): Promise<string[]>;
-  describe(model: string): Promise<ModelInfo>;
-  /** Aborting the signal closes the connection, which stops the generation (S4). */
-  chat(request: ChatRequest, signal: AbortSignal): Promise<ChatAnswer>;
-  unload(model: string): Promise<void>;
 }
 
 // --- Claude Code (Stage 4) ---
@@ -354,7 +227,7 @@ export type ClaudeEvent =
 
 export interface ClaudeSessionRequest {
   /** Set when `cwd` holds a worktree of each repository of a project, and the project's vault is open to it. */
-  workspace?: { project: string; vaultPath: string; folders: string[] };
+  workspace?: { project: string; vaultPath: string; folders: string[]; /** The owner's own folders of the project, readable but not this run's to change. */ sources?: string[] };
   claudePath: string;
   cwd: string;
   model: string;
@@ -380,10 +253,20 @@ export interface ClaudeSessionRequest {
   onDenied(call: ToolCall, reason: string): void;
   /** Keeps what the agent saw, so the owner can look at it too. */
   onShot(shot: { tool: "browser" | "ios_simulator"; png: string; text: string }): void;
+  /** Backs `show_result`: keeps a copy of the file for the owner. Returns what to tell the agent, throws the reason it could not. */
+  showResult(path: string, title: string): string;
+  /** Backs `start_task`: queues another task of the same project. Resolves to what to tell the agent, rejects with the reason. */
+  startTask(title: string, prompt: string): Promise<string>;
+  /** Backs `other_tasks`: what the other tasks at work on the same project are doing. */
+  otherTasks(): Promise<string>;
 }
 
 export interface ClaudeSession {
   events: AsyncIterable<ClaudeEvent>;
+  /** Says something to Claude while it works. It reads that after the tool now running, or right after its answer. False when the turn is over. */
+  send(text: string): boolean;
+  /** What was sent and never read, because the turn was cut off first. */
+  unread(): string[];
   /** Ends the running turn; the stream then ends with a `result` that has `interrupted: true`. */
   interrupt(): Promise<void>;
   close(): void;
@@ -406,27 +289,48 @@ export interface ClaudeProvider {
   open(request: ClaudeSessionRequest): ClaudeSession;
 }
 
+/** A run's copy of one repository. `target` is the branch its work goes to; without it the stage branch, or the one the owner is on. */
+export interface RunCopy {
+  repositoryPath: string;
+  worktreePath: string;
+  branch: string;
+  baseCommit: string;
+  target?: string | null;
+}
+
+/** `base` is where the run's own work starts from now on, null when that did not change; `conflict` lists the files that clash. */
+export interface CaughtUp {
+  moved: boolean;
+  base: string | null;
+  conflict: string[];
+}
+
 export interface WorktreeManager {
-  /** Creates a worktree from the repository's HEAD on a new branch. */
-  create(repositoryPath: string, runId: string, repositoryName: string): Promise<{ path: string; branch: string; baseCommit: string }>;
-  /** A worktree of every repository, side by side in one new folder. All or nothing. */
+  /** Creates a worktree from the target branch, or the repository's HEAD, on a new branch. */
+  create(repositoryPath: string, runId: string, repositoryName: string, target?: string | null): Promise<{ path: string; branch: string; baseCommit: string }>;
+  /** A worktree of every repository, side by side in one new folder. All or nothing. `rules` is a file of the project's rules to copy into that folder. */
   createWorkspace(
-    repos: readonly { name: string; path: string }[], runId: string, project: string,
+    repos: readonly { name: string; path: string; target?: string | null }[], runId: string, project: string, rules?: string,
   ): Promise<{ path: string; branch: string; baseCommit: string; repos: { name: string; path: string; baseCommit: string }[] }>;
   /** `folder` prefixes every path, to tell the repositories of a workspace apart. */
   diff(worktreePath: string, baseCommit: string, folder?: string | null): Promise<RunDiff>;
   exists(worktreePath: string): boolean;
-  delivery(repositoryPath: string, branch: string, baseCommit: string): Promise<{ commit: string; pushed: boolean } | null>;
-  changedBetween(folder: string, from: string, to: string): Promise<string[]>;
+  delivery(copy: RunCopy): Promise<{ commit: string; pushed: boolean } | null>;
+  changedBetween(folder: string, from: string, to: string, except?: readonly string[]): Promise<string[]>;
   isCommitted(folder: string, tree: string, paths: readonly string[]): Promise<boolean>;
-  commitPaths(folder: string, paths: readonly string[], message: string): Promise<string>;
+  commitPaths(folder: string, paths: readonly string[], message: string): Promise<string | null>;
   snapshot(folder: string): Promise<string | null>;
-  snapshotDiff(folder: string, from: string, to: string): Promise<Omit<RunDiff, "baseCommit" | "vault">>;
-  /** Commits what is in the worktree and fast-forwards the owner's checkout to it (ADR-031). Never merges, never overwrites. */
-  integrate(options: { repositoryPath: string; worktreePath: string; branch: string; baseCommit: string; message: string }): Promise<Integration>;
-  unpushedOthers(repositoryPath: string, branch: string, baseCommit: string, runBranch: string): Promise<string[]>;
-  push(repositoryPath: string, branch: string): Promise<PushResult>;
-  removalBlocker(options: { repositoryPath: string; worktreePath: string; baseCommit: string }): Promise<string | null>;
+  snapshotDiff(folder: string, from: string, to: string, except?: readonly string[]): Promise<Omit<RunDiff, "baseCommit" | "vault">>;
+  /** Commits what is in the worktree and fast-forwards the target branch to it (ADR-031), in whatever folder that branch is open. Never overwrites. */
+  integrate(options: RunCopy & { message: string }): Promise<Integration>;
+  catchUp(options: RunCopy & { message: string; forTurn?: boolean }): Promise<CaughtUp>;
+  settle(options: RunCopy & { message: string }): Promise<CaughtUp>;
+  /** Takes what the remote has on the target branch into the local one, forward only. */
+  pull(copy: RunCopy): Promise<void>;
+  branches(repositoryPath: string): Promise<string[]>;
+  unpushedOthers(copy: RunCopy): Promise<string[]>;
+  push(repositoryPath: string, branch: string, commit?: string): Promise<PushResult>;
+  removalBlocker(options: RunCopy): Promise<string | null>;
   remove(options: { repositoryPath: string; worktreePath: string; branch: string }): Promise<void>;
   /** Removes a run's copy and branch with everything in them. */
   discard(options: { repositoryPath: string; worktreePath: string; branch: string }): Promise<void>;

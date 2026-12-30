@@ -1,3 +1,4 @@
+import { tr } from "@command-center/contracts";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useState } from "react";
 import { call } from "./api.ts";
@@ -19,11 +20,11 @@ export function QuickAdd({ open, onOpen, onClose }: { open: boolean; onOpen: () 
   };
   return (
     <div className="palette-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <form className="palette quick-add" role="dialog" aria-label="Dodaj do skrzynki" onSubmit={(e) => { e.preventDefault(); save(); }}>
-        <input autoFocus aria-label="Treść" placeholder="Co zapisać? Enter dodaje do Inbox" value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === "Escape" && onClose()} />
+      <form className="palette quick-add" role="dialog" aria-label={tr("Dodaj do skrzynki", "Add to inbox")} onSubmit={(e) => { e.preventDefault(); save(); }}>
+        <input autoFocus aria-label={tr("Treść", "Text")} placeholder={tr("Co zapisać? Enter dodaje do Inbox", "What to save? Enter adds it to the Inbox")} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === "Escape" && onClose()} />
         <div className="buttons">
           <MicButton onText={(said) => setText((now) => (now.trim() ? `${now.trim()} ${said}` : said))} />
-          <button type="submit" className="primary" disabled={text.trim() === ""}>Dodaj</button>
+          <button type="submit" className="primary" disabled={text.trim() === ""}>{tr("Dodaj", "Add")}</button>
         </div>
         {error && <p className="error">{error}</p>}
       </form>

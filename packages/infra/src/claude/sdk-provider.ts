@@ -1,14 +1,17 @@
+import { randomUUID } from "node:crypto";
 import { homedir, tmpdir } from "node:os";
-import { dirname } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { z } from "zod";
 import {
   type CanUseTool, type HookCallback, type McpServerConfig, type Options, type Query, query, type SDKMessage, type SDKUserMessage, type SpawnedProcess, createSdkMcpServer, tool } from "@anthropic-ai/claude-agent-sdk";
+import { maxStartedTasks } from "@command-center/contracts";
 import { connectorServer } from "@command-center/core";
 import type {
   ClassifyRequest, ClaudeEvent, ClaudeProvider, ClaudeSession, ClaudeSessionRequest, Connector, Preflight, QuotaSnapshot,
 } from "@command-center/core";
 import type { ChildProcesses } from "../process/child-processes.ts";
-import { disallowedTools } from "./policy.ts";
+import { disallowedTools, resultTool } from "./policy.ts";
+import { resultTypes } from "./results.ts";
 import { browserKeys, Screen, type Shot } from "./screen.ts";
 
 const probeTimeoutMs = 25_000;
@@ -23,9 +26,16 @@ class Input implements AsyncIterable<SDKUserMessage> {
   readonly #queue: SDKUserMessage[] = [];
   #wake: (() => void) | undefined;
   #done = false;
+  /** Sent during the turn and not yet repeated by Claude Code, which it does once it hands a message to the model. */
+  readonly unread = new Map<string, string>();
 
-  send(text: string): void {
-    this.#queue.push({ type: "user", message: { role: "user", content: text }, parent_tool_use_id: null } as SDKUserMessage);
+  get done(): boolean {
+    return this.#done;
+  }
+  send(text: string, during = false): void {
+    const uuid = randomUUID();
+    if (during) this.unread.set(uuid, text);
+    this.#queue.push({ type: "user", message: { role: "user", content: text }, parent_tool_use_id: null, uuid });
     this.#wake?.();
   }
   end(): void {
@@ -164,6 +174,7 @@ export class SdkClaudeProvider implements ClaudeProvider {
         // The default prompt of Claude Code, plus what is special about a run here (ADR-033).
         systemPrompt: { type: "preset", preset: "claude_code", append: [request.guidance, request.workspace && workspaceGuidance(request.workspace)].filter(Boolean).join("\n") },
         maxTurns,
+        extraArgs: { "replay-user-messages": null }, // tells when a message was read, see `Input.unread`
         ...(request.plugins.length > 0 ? { plugins: request.plugins.map((path) => ({ type: "local" as const, path })) } : {}),
         includePartialMessages: false,
         stderr: (text) => {
@@ -181,12 +192,18 @@ export class SdkClaudeProvider implements ClaudeProvider {
     const events = this.#events(q, input, stderr);
     return {
       events,
+      send: (text) => {
+        if (input.done) return false;
+        input.send(text, true);
+        return true;
+      },
+      unread: () => [...input.unread.values()],
       interrupt: async () => {
         await q.interrupt();
       },
       close: () => {
         input.end();
-        if (held) screen.release();
+        if (held) screen.release(request.cwd);
         held = false;
         try {
           q.close();
@@ -242,15 +259,33 @@ export class SdkClaudeProvider implements ClaudeProvider {
   async *#events(q: Query, input: Input, stderr: string[]): AsyncGenerator<ClaudeEvent> {
     const seen = new Set<string>();
     const tools = new Map<string, string>();
+    const earlier = { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, durationMs: 0 };
     try {
       for await (const message of q) {
         for (const entry of diagnostics(message, tools)) this.#log(entry.message, entry.fields);
+        if (message.type === "user" && message.uuid) input.unread.delete(message.uuid);
         for (const event of this.#normalize(message, seen)) {
-          yield event;
-          if (event.type === "result") {
-            input.end();
-            return;
+          if (event.type !== "result") {
+            yield event;
+            continue;
           }
+          // A message that came as Claude was finishing gets an answer of its own, with a result of its own: the turn ends there.
+          if (event.ok && input.unread.size > 0) {
+            earlier.inputTokens += event.usage.inputTokens;
+            earlier.outputTokens += event.usage.outputTokens;
+            earlier.cachedInputTokens += event.usage.cachedInputTokens;
+            earlier.durationMs += event.durationMs;
+            continue;
+          }
+          input.end(); // before the event is handled, so nothing more is taken in
+          yield {
+            ...event, durationMs: event.durationMs + earlier.durationMs,
+            usage: {
+              inputTokens: event.usage.inputTokens + earlier.inputTokens, outputTokens: event.usage.outputTokens + earlier.outputTokens,
+              cachedInputTokens: event.usage.cachedInputTokens + earlier.cachedInputTokens,
+            },
+          };
+          return;
         }
       }
     } catch (error) {
@@ -352,8 +387,8 @@ export function diagnostics(message: unknown, tools: Map<string, string>): { mes
     .map((block) => ({ message: "claude tool error", fields: { tool: tools.get(String(block.tool_use_id)) ?? "unknown" } }));
 }
 
-const workspaceGuidance = ({ project, vaultPath, folders }: NonNullable<ClaudeSessionRequest["workspace"]>) =>
-  `This run covers the whole project ${project}. The current folder is not a repository: it holds a separate worktree of each of ${folders.join(", ")}, so run git inside one of them. The project's knowledge base (Obsidian vault) is at ${vaultPath}: read its AGENTS.md before you start. It is not a copy but the owner's real notes, so change only what the task needs and delete nothing there. A path in the task or the notes that points into the owner's project folder means the matching folder here.`;
+const workspaceGuidance = ({ project, vaultPath, folders, sources = [] }: NonNullable<ClaudeSessionRequest["workspace"]>) =>
+  `This run covers the whole project ${project}. The current folder is not a repository: it holds a separate worktree of each of ${folders.join(", ")}, so run git inside one of them. The project's knowledge base (Obsidian vault) is at ${vaultPath}: read its AGENTS.md before you start. It is not a copy but the owner's real notes, so change only what the task needs and delete nothing there. A path in the task or the notes that points into the owner's project folder means the matching folder here.${sources.length > 0 ? ` The owner's own folders of this project are ${sources.join(", ")}: a file that is not in Git (data, briefs, scripts kept beside the repositories) is only there, so read it from there. Write there only a file the task says to keep there, and remove or move nothing; the app refuses a folder the owner has not opened for writing, and then you keep the file in the current folder and say so.` : ""} Look for files only in the current folder, the vault and those folders, never across the whole disk or the home folder; when the task needs a file elsewhere and you know its path, just open it: the app asks the owner by itself. Ask in chat only for a path you do not know.`;
 
 interface UsageWindow {
   utilization?: number;
@@ -381,14 +416,14 @@ function appTools(request: ClaudeSessionRequest, screen: Screen) {
         "A headless browser to check web UI. `open` loads a URL (a local dev server or a file of this worktree), then `click` and `scroll` (`direction` up or down) at x,y of the last screenshot, `type` into the focused field, press a `key`, or `screenshot`. Every call returns a screenshot and console errors. width/height set the viewport (390x844 for a phone).",
         { action: z.enum(["open", "screenshot", "click", "type", "key", "scroll"]), url: z.string().optional(), x: z.number().optional(), y: z.number().optional(),
           text: z.string().optional(), key: z.enum(browserKeys).optional(), direction: z.enum(["up", "down"]).optional(),width: z.number().int().min(320).max(2000).optional(), height: z.number().int().min(320).max(2000).optional() },
-        (args) => screen.browser(args as never).then((shot) => { request.onShot({ tool: "browser", ...shot }); return shown(shot); }, failed),
+        (args) => screen.browser(args as never, request.cwd).then((shot) => { request.onShot({ tool: "browser", ...shot }); return shown(shot); }, failed),
       ),
       tool(
         "ios_simulator",
         "The iOS Simulator: `list` devices, `boot` one, `screenshot`, `open_url` (a deep link, e.g. exp:// or the app's scheme), `launch` an installed app by bundleId, `tap` (a visible `text` or accessibility label, or x,y of the last screenshot), `type` into the focused field (ASCII only), `swipe` in a `direction`. Every call returns a screenshot.",
         { action: z.enum(["list", "boot", "screenshot", "open_url", "launch", "tap", "type", "swipe"]), url: z.string().optional(), bundleId: z.string().optional(), device: z.string().optional(),
           x: z.number().optional(), y: z.number().optional(), text: z.string().max(500).optional(), direction: z.enum(["up", "down", "left", "right"]).optional() },
-        (args) => screen.ios(args as never).then((result) => {
+        (args) => screen.ios(args as never, request.cwd).then((result) => {
           if (typeof result === "string") return said(result);
           request.onShot({ tool: "ios_simulator", ...result });
           return shown(result);
@@ -402,6 +437,36 @@ function appTools(request: ClaudeSessionRequest, screen: Screen) {
           request.reportProgress(steps);
           return { content: [{ type: "text" as const, text: "ok" }] };
         },
+        { alwaysLoad: true },
+      ),
+      tool(
+        "show_result",
+        `Hands a finished file to the owner: a film, a sound, a picture or a text (${resultTypes.join(", ")}). The app keeps a copy and plays it next to the conversation; every call is a new version, and the owner compares the versions of one file name. Call it for each render or draft the owner should judge, with a title that says what changed.`,
+        { path: z.string().min(1).max(1_000), title: z.string().max(80) },
+        async ({ path, title }) => {
+          try {
+            const file = isAbsolute(path) ? path : join(request.cwd, path);
+            // The hook already asked the policy; this stops a call that reached the tool some other way.
+            if (request.policy({ toolName: resultTool, input: { path: file } }).decision === "deny") return said(`${file} is outside the folders of this run`, true);
+            return said(request.showResult(file, title));
+          } catch (error) {
+            return failed(error);
+          }
+        },
+        { alwaysLoad: true },
+      ),
+      tool(
+        "start_task",
+        `Starts another task of this project in its own conversation and its own copy of the files, for a part of the work that is a different job (a text next to a film, a review by a fresh reader) or one the owner will want to steer apart from this one. It sees nothing of this conversation and none of your uncommitted files, so the prompt must say everything it needs, in the owner's language. It works at the same time as you when a place is free; its report comes back to you as the next message. At most ${maxStartedTasks} per task. Quick lookups stay with subagents.`,
+        { title: z.string().trim().min(1).max(120), prompt: z.string().trim().min(1).max(20_000) },
+        ({ title, prompt }) => request.startTask(title, prompt).then((text) => said(text), failed),
+        { alwaysLoad: true },
+      ),
+      tool(
+        "other_tasks",
+        "What the other tasks of this app that work on the same project right now are doing: their goal, step, branch and changed files. Look before you change a shared file, and when something moved that you did not touch.",
+        {},
+        () => request.otherTasks().then((text) => said(text), failed),
         { alwaysLoad: true },
       ),
     ],

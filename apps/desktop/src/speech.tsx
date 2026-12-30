@@ -1,3 +1,4 @@
+import { tr } from "@command-center/contracts";
 import { useEffect, useId, useRef, useState } from "react";
 import { IconButton } from "./ui.tsx";
 import { call, onRuntimeNotification } from "./api.ts";
@@ -21,7 +22,7 @@ export function SpeakButton({ text }: { text: string }) {
     setSpeaking(!speaking);
     void (speaking ? call("speech.stop", {}) : call("speech.speak", { id, text: spoken(text).slice(0, 100_000) })).catch(() => setSpeaking(false));
   };
-  return <IconButton icon={speaking ? "stop" : "speaker"} label={speaking ? "Zatrzymaj" : "Przeczytaj"} className="speak" aria-pressed={speaking} onClick={toggle} />;
+  return <IconButton icon={speaking ? "stop" : "speaker"} label={speaking ? tr("Zatrzymaj", "Stop") : tr("Przeczytaj", "Read aloud")} className="speak" aria-pressed={speaking} onClick={toggle} />;
 }
 
 const maxMs = 3 * 60_000;
@@ -69,7 +70,7 @@ function Waves({ stream }: { stream: MediaStream }) {
       void context.close();
     };
   }, [stream]);
-  return <canvas ref={canvas} className="waves" role="img" aria-label="Poziom głosu: nagrywam" />;
+  return <canvas ref={canvas} className="waves" role="img" aria-label={tr("Poziom głosu: nagrywam", "Voice level: recording")} />;
 }
 
 /** Calls `onEnd` once, when the speaker pauses or says nothing. */
@@ -117,7 +118,7 @@ export function Conversation({ reply, onText, onEnd }: { reply: string; onText: 
   }, []);
   return listening
     ? <MicButton auto onText={onText} onSilence={onEnd} />
-    : <button type="button" onClick={() => { void call("speech.stop", {}); setListening(true); }}>Przerwij i mów</button>;
+    : <button type="button" onClick={() => { void call("speech.stop", {}); setListening(true); }}>{tr("Przerwij i mów", "Interrupt and speak")}</button>;
 }
 
 /** With `auto` it starts by itself and stops on a pause; `onSilence` when nothing usable came out. */
@@ -177,7 +178,7 @@ export function MicButton({ onText, auto, onSilence }: { onText: (text: string) 
       media.start();
       setState("recording");
     } catch (error) {
-      setProblem(error instanceof DOMException ? "Brak dostępu do mikrofonu (Ustawienia systemowe → Prywatność → Mikrofon)." : errorText(error));
+      setProblem(error instanceof DOMException ? tr("Brak dostępu do mikrofonu (Ustawienia systemowe → Prywatność → Mikrofon).", "No access to the microphone (System Settings → Privacy → Microphone).") : errorText(error));
     }
   };
 
@@ -185,8 +186,8 @@ export function MicButton({ onText, auto, onSilence }: { onText: (text: string) 
     <>
       {live && <Waves stream={live} />}
       <IconButton
-        icon={state === "recording" ? "stop" : "mic"} label={state === "recording" ? "Stop" : state === "reading" ? "Spisuję…" : "Dyktuj"} className="mic"
-        aria-pressed={state === "recording"} aria-busy={state === "reading"} disabled={state === "reading"} title={state === "reading" ? "Spisuję…" : "Dyktuj (Whisper, lokalnie)"}
+        icon={state === "recording" ? "stop" : "mic"} label={state === "recording" ? tr("Stop", "Stop") : state === "reading" ? tr("Spisuję…", "Transcribing…") : tr("Dyktuj", "Dictate")} className="mic"
+        aria-pressed={state === "recording"} aria-busy={state === "reading"} disabled={state === "reading"} title={state === "reading" ? tr("Spisuję…", "Transcribing…") : tr("Dyktuj (Whisper, lokalnie)", "Dictate (Whisper, on this Mac)")}
         onClick={() => (state === "recording" ? recorder.current?.stop() : void start())}
       />
       {problem && <small className="error">{problem}</small>}

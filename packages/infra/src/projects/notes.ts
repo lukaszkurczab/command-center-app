@@ -1,3 +1,4 @@
+import { tr } from "@command-center/contracts";
 import type { Project } from "@command-center/contracts";
 
 /** Pure readers of the vault's formats. A file that does not match gives nothing, never a guess. */
@@ -13,13 +14,13 @@ function dayIn(text: string): string {
 /** The code moved on for more than three days after the day the state was written. */
 export const stateBehind = (date: string, latestCommit: number): boolean => latestCommit - Date.parse(date) > 4 * 86_400_000;
 
-/** What the start page lists under "Czeka na właściciela", one entry per list item; null when the section is missing. */
+/** What the start page lists under "Czeka na właściciela", one entry per list item; a settled item (struck through `~~…~~` or ticked `[x]`) and one that only says nothing waits ("Nic.", "Brak spraw…") are left out; null when the section is missing. */
 export function waitingSection(markdown: string): string[] | null {
   const lines = markdown.split("\n");
   const start = lines.findIndex((l) => /^#{2,3}\s+Czeka na właściciela/.test(l));
   if (start < 0) return null;
   const end = lines.findIndex((l, n) => n > start && /^#{1,6}\s/.test(l));
-  const item = /^(?:[-*]|\d+\.)\s+(\S.*)$/;
+  const item = /^(?:[-*]|\d+\.)\s+(?!~~|\[x\]|Nic(?:\s*[.:;,—–]|\s*$|\s+nie\s+czeka)|Brak\s+(?:zapisanych\s+)?spraw(?!\p{L}))(\S.*)$/iu;
   return lines.slice(start + 1, end < 0 ? lines.length : end).flatMap((l) => { const found = item.exec(l); return found ? [plain(found[1]!).trim()] : []; });
 }
 
@@ -48,7 +49,7 @@ interface Program {
 
 export function programPlan(json: string, details: (id: string) => string | null): NonNullable<Project["plan"]> {
   const program = JSON.parse(json) as Program;
-  if (!Array.isArray(program.items) || !Array.isArray(program.stages)) throw new Error("program.json: brak `items` albo `stages`");
+  if (!Array.isArray(program.items) || !Array.isArray(program.stages)) throw new Error(tr("program.json: brak `items` albo `stages`", "program.json: `items` or `stages` is missing"));
   const stages = [...program.stages].sort((a, b) => a.order - b.order);
   const order = new Map(stages.map((s, i) => [s.id, i]));
   const done = new Set(program.items.filter((i) => i.status === "zamkniete").map((i) => i.id));

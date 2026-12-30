@@ -1,4 +1,5 @@
-import type { RunFailureCode, TaskBrief } from "@command-center/contracts";
+import { maxParallelRuns, otherTaskMark, tr } from "@command-center/contracts";
+import type { DesignStage, RunFailureCode, TaskBrief } from "@command-center/contracts";
 import { errorMessage } from "../errors.ts";
 import type {
   ClaudeEvent, ClaudeProvider, ClaudeSession, ClaudeSessionRequest, Connector, Preflight, QuotaSnapshot, Services, ToolCall, WorktreeManager,
@@ -7,15 +8,16 @@ import type { ApprovalBroker } from "./approvals.ts";
 import type { AskHaiku, Conversation } from "./classify.ts";
 import { connectorsGiven, connectorsMissing } from "./connectors.ts";
 import { pickedTask } from "./prepare.ts";
-import { fallbackPauseMs, type PolicyOutcome, type Run, type Workspace } from "./run.ts";
-import type { RunService } from "./runs.ts";
+import { continuePrompt, fallbackPauseMs, type PolicyOutcome, type Run, type Workspace } from "./run.ts";
+import { isActive, type RunService } from "./runs.ts";
 
-/** An interrupt that Claude Code does not answer must not hold the only slot forever. */
+/** An interrupt that Claude Code does not answer must not hold its slot forever. */
 const interruptGraceMs = 15_000;
 const classifyTimeoutMs = 10_000;
 const reviewTimeoutMs = 20 * 60_000;
 const toolInputChars = 2_000;
 const resultChars = 4_000;
+const editTools = new Set(["Edit", "MultiEdit", "Write"]);
 
 interface Current {
   id: string;
@@ -34,9 +36,16 @@ interface Current {
 /** What Haiku makes of a follow-up (ADR-079). */
 export interface ReadMessage { plugins: string[]; newTopic: boolean; problems: string[] }
 type ReadFollowUp = (text: string, about: Conversation, workspace: Workspace | null, ask: AskHaiku) => Promise<ReadMessage>;
-type Policy = (worktreePath: string, vaultPath?: string, careful?: boolean, asked?: string, connectors?: Connector[]) => (call: ToolCall) => PolicyOutcome;
+type Policy = (worktreePath: string, vaultPath?: string, careful?: boolean, asked?: string, connectors?: Connector[], folders?: string[], design?: DesignStage) => (call: ToolCall) => PolicyOutcome;
 
-/** Runs one Claude turn at a time (ADR-024) and translates the provider's stream into stored state. */
+/** The owner's own folders of the work: each repository, and for a project the folder they share, where files outside Git live. */
+export function projectFolders(workspace: Workspace | null | undefined, repository?: string): string[] {
+  if (!workspace) return repository ? [repository] : [];
+  const parents = new Set(workspace.repos.map((r) => r.path.slice(0, r.path.lastIndexOf("/"))));
+  return [...workspace.repos.map((r) => r.path), ...(parents.size === 1 && workspace.repos.length > 1 ? parents : [])];
+}
+
+/** Runs up to `maxParallelRuns` Claude turns at once (ADR-109) and translates the provider's stream into stored state. */
 export class RunWorker {
   readonly #runs: RunService;
   readonly #approvals: ApprovalBroker;
@@ -49,6 +58,7 @@ export class RunWorker {
   readonly #choosePlugins: (text: string, workspace: Workspace | null, ask: AskHaiku) => Promise<{ plugins: string[]; problems: string[] }>;
   readonly #guidance: (id: string) => string;
   readonly #onTurnEnd: (id: string) => Promise<void>;
+  readonly #refresh: (id: string) => Promise<string | null>;
   readonly #policy: Policy;
   readonly #readFollowUp: ReadFollowUp;
   readonly #connectors: (workspace: Workspace | null) => Promise<Connector[]>;
@@ -56,10 +66,16 @@ export class RunWorker {
   readonly #onQuota: (quota: QuotaSnapshot | null) => void;
   readonly #pluginPaths: (keys: string[]) => string[];
   readonly #onShot: (runId: string, shot: Parameters<ClaudeSessionRequest["onShot"]>[0]) => void;
+  readonly #onResult: (runId: string, path: string, title: string) => string;
+  readonly #onStartTask: (runId: string, title: string, prompt: string) => Promise<string>;
+  readonly #others: (runId: string) => Promise<string | null>;
+  readonly #onEdit: (runId: string, path: string) => void;
+  readonly #onFree: (runId: string) => void;
   /** The last follow-up read, so that "send it here" after a question about the topic does not read it twice. */
   #lastRead: { id: string; text: string; answer: ReadMessage } | null = null;
-  #current: Current | null = null;
-  #active = false;
+  /** The runs in work, from the claim to the end of `onTurnEnd`: longer than their stored state says. */
+  readonly #held = new Map<string, Current>();
+  #filling = false;
   #stopped = false;
   #timer: ReturnType<typeof setTimeout> | null = null;
 
@@ -74,6 +90,8 @@ export class RunWorker {
     prepare?: (prompt: string, workspace: Workspace | null, ask: AskHaiku) => Promise<TaskBrief | null>;
     choosePlugins?: (text: string, workspace: Workspace | null, ask: AskHaiku) => Promise<{ plugins: string[]; problems: string[] }>;
     guidance?: (id: string) => string;
+    /** Brings an existing copy up to its target branch before a new message is worked on; what Claude must know about it, or null. */
+    refresh?: (id: string) => Promise<string | null>;
     /** Awaited before the next run is taken, so that it starts from what this one left. */
     onTurnEnd?: (id: string) => Promise<void>;
     policy: Policy;
@@ -84,6 +102,14 @@ export class RunWorker {
     onQuota: (quota: QuotaSnapshot | null) => void;
     pluginPaths?: (keys: string[]) => string[];
     onShot?: (runId: string, shot: Parameters<ClaudeSessionRequest["onShot"]>[0]) => void;
+    onResult?: (runId: string, path: string, title: string) => string;
+    onStartTask?: (runId: string, title: string, prompt: string) => Promise<string>;
+    /** What the other tasks at work on the same project are doing, or null when there are none. */
+    others?: (runId: string) => Promise<string | null>;
+    /** The agent is about to write this file. */
+    onEdit?: (runId: string, path: string) => void;
+    /** The run has given its slot back: nothing of it goes on any more. */
+    onFree?: (runId: string) => void;
   }) {
     this.#runs = options.runs;
     this.#approvals = options.approvals;
@@ -94,6 +120,7 @@ export class RunWorker {
     this.#auto = options.auto ?? (() => false);
     this.#policy = options.policy;
     this.#onTurnEnd = options.onTurnEnd ?? (async () => {});
+    this.#refresh = options.refresh ?? (async () => null);
     this.#prepare = options.prepare ?? (async () => null);
     this.#choosePlugins = options.choosePlugins ?? (async () => ({ plugins: [], problems: [] }));
     this.#readFollowUp = options.readFollowUp ?? (async () => ({ plugins: [], newTopic: false, problems: [] }));
@@ -103,12 +130,31 @@ export class RunWorker {
     this.#onQuota = options.onQuota;
     this.#pluginPaths = options.pluginPaths ?? (() => []);
     this.#onShot = options.onShot ?? (() => {});
+    this.#onResult = options.onResult ?? (() => { throw new Error("Results are not kept here"); });
+    this.#others = options.others ?? (async () => null);
+    this.#onEdit = options.onEdit ?? (() => {});
+    this.#onFree = options.onFree ?? (() => {});
+    this.#onStartTask = options.onStartTask ?? (() => Promise.reject(new Error("Tasks cannot be started here")));
   }
 
   wake(): void {
-    if (this.#active || this.#stopped) return;
-    this.#active = true;
-    void this.#run();
+    if (this.#filling || this.#stopped) return; // a claim itself reports a change, which wakes: the loop below looks again anyway
+    this.#filling = true;
+    try {
+      while (this.#held.size < maxParallelRuns) {
+        const run = this.#runs.claimNext([...this.#held.keys()]);
+        if (!run) break;
+        void this.#execute(run);
+      }
+    } finally {
+      this.#filling = false;
+    }
+    this.#scheduleReset();
+  }
+
+  /** The runs in work now, the ones being checked or merged after their turn included. */
+  held(): string[] {
+    return [...this.#held.keys()];
   }
 
   /** Haiku reads the owner's follow-up before it is sent. Changes nothing, and never keeps a message from going. */
@@ -134,13 +180,13 @@ export class RunWorker {
 
   /**
    * Another Claude, without the history of this run, reads what the last turn left and answers in the shape of `schema`.
-   * Only from `onTurnEnd`, so that nothing else runs. Rejects when there is no answer; null when the owner moved the run on.
+   * Only from `onTurnEnd`, so that the run itself stands still. Rejects when there is no answer; null when the owner moved the run on.
    */
   async review(id: string, { model, prompt, guidance, schema }: { model: string; prompt: string; guidance: string; schema: Record<string, unknown> }): Promise<{ output: unknown } | null> {
-    const current = this.#current;
+    const current = this.#held.get(id);
     const claudePath = this.#claudePath();
     const { worktreePath, turns } = this.#runs.summary(id);
-    if (current?.id !== id || !claudePath || !worktreePath) throw new Error("nie ma czego sprawdzić");
+    if (!current || !claudePath || !worktreePath) throw new Error(tr("nie ma czego sprawdzić", "there is nothing to check"));
     const moved = () => {
       const now = this.#stopped ? undefined : this.#runs.list().find((run) => run.id === id); // the owner may have deleted it
       return now?.turns !== turns || now.status !== "completed";
@@ -150,12 +196,12 @@ export class RunWorker {
     this.#onPreflight(preflight);
     if (!preflight.ok) throw new Error(preflight.message);
     const workspace = this.#runs.workspaceOf(id);
-    const policy = this.#policy(worktreePath, workspace?.vaultPath, true);
+    const policy = this.#policy(worktreePath, workspace?.vaultPath, true, undefined, undefined, projectFolders(workspace));
     const session = this.#provider.open({
-      ...(workspace ? { workspace: { project: workspace.project, vaultPath: workspace.vaultPath, folders: workspace.repos.map((r) => r.name) } } : {}),
+      ...(workspace ? { workspace: { project: workspace.project, vaultPath: workspace.vaultPath, folders: workspace.repos.map((r) => r.name), sources: projectFolders(workspace) } } : {}),
       claudePath, cwd: worktreePath, model, prompt, resume: null, guidance, answer: schema, plugins: [], connectors: [],
       policy, approve: async () => ({ allow: false, message: "Only reading is allowed here" }),
-      reportProgress: () => {}, onDenied: () => {}, onShot: () => {},
+      reportProgress: () => {}, onDenied: () => {}, onShot: () => {}, showResult: () => "", startTask: async () => "", otherTasks: async () => "",
     });
     current.session = session;
     let late = false;
@@ -170,17 +216,17 @@ export class RunWorker {
         } else if (event.type === "limit") {
           // shortcut: the check is not repeated after the reset, the owner sees that it is missing; retry it here if that happens often.
           this.#runs.pauseQueue(event.resetsAt ?? this.#services.clock.now() + fallbackPauseMs, event.limitType);
-          throw new Error("skończył się limit Claude");
+          throw new Error(tr("skończył się limit Claude", "the Claude limit ran out"));
         } else if (event.type === "result") {
           if (event.usage.inputTokens + event.usage.outputTokens > 0) current.partial = { ...event.usage };
-          if (!event.ok || event.output === undefined) throw new Error(event.maxTurns ? "kontrola nie zmieściła się w limicie kroków" : short(event.text, 300) || "brak odpowiedzi");
+          if (!event.ok || event.output === undefined) throw new Error(event.maxTurns ? tr("kontrola nie zmieściła się w limicie kroków", "the check did not fit in the step limit") : short(event.text, 300) || tr("brak odpowiedzi", "no answer"));
           return { output: event.output };
         }
       }
-      throw new Error("Claude Code zakończył się bez odpowiedzi");
+      throw new Error(tr("Claude Code zakończył się bez odpowiedzi", "Claude Code ended without an answer"));
     } catch (error) {
       if (moved()) return null;
-      throw late ? new Error("kontrola trwała za długo") : error;
+      throw late ? new Error(tr("kontrola trwała za długo", "the check took too long")) : error;
     } finally {
       clearTimeout(timer);
       session.close();
@@ -189,10 +235,31 @@ export class RunWorker {
     }
   }
 
+  /** Passes the owner's words to the running turn. False when there is none to take them. */
+  tell(id: string, text: string): boolean {
+    const current = this.#held.get(id);
+    if (!current || current.stop || !current.session?.send(text)) return false;
+    this.#runs.addMessage(id, { kind: "user", text, toolName: null, toolUseId: null, status: null });
+    return true;
+  }
+
+  /** Tells the agent something the app knows. Not the owner's words, so they are not kept as such. False when no turn is there to read it. */
+  inform(id: string, text: string): boolean {
+    const current = this.#held.get(id);
+    // After its turn a run may be under review, and that session is another reader's.
+    if (!current || current.stop || !isActive(this.#runs.summary(id).status)) return false;
+    return current.session?.send(`${otherTaskMark} ${text}`) ?? false;
+  }
+
+  /** What of the owner's words a cut-off turn never read. */
+  #unread(current: Current): void {
+    this.#runs.unread(current.id, (current.session?.unread() ?? []).filter((text) => !text.startsWith(otherTaskMark)));
+  }
+
   /** Ends the running turn gracefully. The run becomes `interrupted` when Claude Code answers. */
   async interrupt(id: string): Promise<void> {
-    const current = this.#current;
-    if (current?.id !== id || current.stop) return;
+    const current = this.#held.get(id);
+    if (!current || current.stop) return;
     current.stop = "interrupt";
     this.#approvals.cancelForRun(id);
     if (!current.session) return this.#force(current); // still preparing: there is nothing to ask politely
@@ -207,8 +274,8 @@ export class RunWorker {
 
   /** The new state is already stored (`RunService.cancel`); this stops the process. */
   abort(id: string): void {
-    const current = this.#current;
-    if (current?.id !== id) return;
+    const current = this.#held.get(id);
+    if (!current) return;
     current.stop = "cancel";
     this.#approvals.cancelForRun(id);
     current.abort.abort();
@@ -219,13 +286,16 @@ export class RunWorker {
   stop(): void {
     this.#stopped = true;
     if (this.#timer) clearTimeout(this.#timer);
-    const current = this.#current;
-    if (!current) return;
-    this.#flushPartial(current);
-    this.#runs.interrupted(current.id, "shutdown");
+    for (const current of this.#held.values()) {
+      this.#flushPartial(current);
+      this.#runs.interrupted(current.id, "shutdown");
+      this.#unread(current);
+    }
     this.#approvals.stop();
-    current.abort.abort();
-    current.session?.close();
+    for (const current of this.#held.values()) {
+      current.abort.abort();
+      current.session?.close();
+    }
   }
 
   /** Tokens of a turn that ended without a result are still spent. Written once, then zeroed. */
@@ -235,24 +305,11 @@ export class RunWorker {
   }
 
   #force(current: Current): void {
-    if (this.#current !== current) return;
+    if (this.#held.get(current.id) !== current) return;
     this.#flushPartial(current);
     this.#runs.interrupted(current.id, "owner");
     current.abort.abort();
     current.session?.close();
-  }
-
-  async #run(): Promise<void> {
-    try {
-      while (!this.#stopped) {
-        const run = this.#runs.claimNext();
-        if (!run) break;
-        await this.#execute(run);
-      }
-    } finally {
-      this.#active = false; // in the same tick as the last look at the queue, so no wake() gets lost
-    }
-    this.#scheduleReset();
   }
 
   /** A paused queue starts again by itself at the reset time. */
@@ -266,7 +323,7 @@ export class RunWorker {
 
   async #execute(run: Run): Promise<void> {
     const current: Current = { id: run.id, abort: new AbortController(), session: null, stop: null, partial: { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0 } };
-    this.#current = current;
+    this.#held.set(run.id, current);
     try {
       await this.#attempt(run, current);
       await this.#closeVault(run.id);
@@ -278,7 +335,10 @@ export class RunWorker {
     } finally {
       this.#approvals.cancelForRun(run.id);
       current.session?.close();
-      this.#current = null;
+      if (!this.#stopped) this.#unread(current);
+      this.#held.delete(run.id);
+      if (!this.#stopped) this.#onFree(run.id);
+      this.wake(); // the slot is free, and the run itself may be queued again
     }
   }
 
@@ -311,11 +371,15 @@ export class RunWorker {
     const present = (path: string) =>
       workspace ? workspace.repos.every((r) => this.#worktrees.exists(`${path}/${r.name}`)) : this.#worktrees.exists(path);
     let worktree = run.worktreePath && present(run.worktreePath) ? run.worktreePath : null;
+    let news: string | null = null;
+    // An interrupted turn goes on with the files as Claude left them.
+    if (worktree && !run.pendingPrompt?.startsWith(continuePrompt)) news = await this.#refresh(run.id);
     if (!worktree) {
+      const targets = this.#runs.targets(run.id) ?? {};
       try {
         const created = workspace
-          ? await this.#worktrees.createWorkspace(workspace.repos, run.id, workspace.project)
-          : await this.#worktrees.create(repository.localPath, run.id, repository.name);
+          ? await this.#worktrees.createWorkspace(workspace.repos.map((r) => ({ ...r, target: targets[r.path] ?? null })), run.id, workspace.project, `${workspace.vaultPath}/AGENTS.md`)
+          : await this.#worktrees.create(repository.localPath, run.id, repository.name, targets[repository.localPath] ?? null);
         this.#runs.attachWorktree(run.id, created);
         worktree = created.path;
       } catch (error) {
@@ -334,7 +398,7 @@ export class RunWorker {
       if (this.#stopped || this.#gone(current)) return;
       if (brief) {
         for (const problem of brief.problems) this.#runs.note(run.id, problem);
-        const waits = brief.tasks.length > 0 ? { question: "Czy chodzi o to zadanie z planu?", model: null, tasks: brief.tasks, ...(brief.guess ? { guess: brief.guess } : {}) } : undefined;
+        const waits = brief.tasks.length > 0 ? { question: tr("Czy chodzi o to zadanie z planu?", "Is this the task from the plan?"), model: null, tasks: brief.tasks, ...(brief.guess ? { guess: brief.guess } : {}) } : undefined;
         this.#runs.applyBrief(run.id, brief, waits);
         if (waits) return;
         current.open = brief.open;
@@ -357,14 +421,17 @@ export class RunWorker {
       if (vaultBase) this.#runs.setVault(run.id, { vaultBase, vaultEnd: undefined });
     }
 
+    const others = await this.#others(run.id);
+    if (this.#stopped || this.#gone(current)) return;
+    for (const told of [news, others]) if (told) prompt = `${prompt}\n\n${told}`;
     const given = this.#runs.plugins(run.id);
     const allowed = await this.#connectors(workspace);
     if (this.#stopped || this.#gone(current)) return;
     const connectors = connectorsGiven(given, allowed);
-    for (const name of connectorsMissing(given, connectors)) this.#runs.note(run.id, `Łącznik ${name} jest niedostępny albo wyłączony w zakładce Workflow, więc Claude pracuje bez niego.`);
-    const policy = this.#policy(worktree, workspace?.vaultPath, this.#runs.isCareful(run.id), this.#runs.asked(run.id), connectors);
+    for (const name of connectorsMissing(given, connectors)) this.#runs.note(run.id, tr(`Łącznik ${name} jest niedostępny albo wyłączony w zakładce Workflow, więc Claude pracuje bez niego.`, `The ${name} connector is unavailable or turned off on the Workflow screen, so Claude works without it.`));
+    const policy = this.#policy(worktree, workspace?.vaultPath, this.#runs.isCareful(run.id), this.#runs.ownerSaid(run.id, true), connectors, projectFolders(workspace, repository?.localPath), this.#runs.design(run.id));
     const session = this.#provider.open({
-      ...(workspace ? { workspace: { project: workspace.project, vaultPath: workspace.vaultPath, folders: workspace.repos.map((r) => r.name) } } : {}),
+      ...(workspace ? { workspace: { project: workspace.project, vaultPath: workspace.vaultPath, folders: workspace.repos.map((r) => r.name), sources: projectFolders(workspace) } } : {}),
       claudePath, cwd: worktree, model: run.model, prompt, resume: run.externalSessionId,
       auto: this.#auto(),
       policy,
@@ -372,6 +439,9 @@ export class RunWorker {
       plugins: this.#pluginPaths(given),
       connectors,
       onShot: (shot) => this.#onShot(run.id, shot),
+      showResult: (path, title) => this.#onResult(run.id, path, title),
+      startTask: (title, prompt) => this.#onStartTask(run.id, title, prompt),
+      otherTasks: async () => (await this.#others(run.id)) ?? "No other task is working on this project right now.",
       reportProgress: (steps) => this.#runs.reportProgress(run.id, steps),
       approve: (call, outcome, signal) => this.#approvals.request(run.id, call, outcome, anySignal(signal, current.abort.signal)),
       onDenied: (call, reason) =>
@@ -403,7 +473,11 @@ export class RunWorker {
         return false;
       case "assistant_text": {
         const task = current.open && pickedTask(event.text, current.open);
-        if (task) {
+        // Two runs that start together read the same list of open tasks.
+        const holder = task && this.#runs.holderOf(id, task.id);
+        if (holder && this.inform(id, `${task.id} is already being done by another task of this app ("${holder}"). Do not work on it. Pick another task that is open and not started, and name it again in a line "Zadanie: <id>". When none is left, change nothing and say so.`)) {
+          current.open = current.open?.filter((t) => t !== task);
+        } else if (task) {
           this.#runs.setTask(id, task.id, task.title);
           current.open = undefined;
         }
@@ -411,6 +485,10 @@ export class RunWorker {
         return false;
       }
       case "tool_call":
+        if (editTools.has(event.toolName)) {
+          const { file_path: path } = event.input as { file_path?: unknown };
+          if (typeof path === "string") this.#onEdit(id, path);
+        }
         this.#runs.addMessage(id, {
           kind: "tool_call", text: short(JSON.stringify(event.input), toolInputChars), toolName: event.toolName, toolUseId: event.toolUseId, status: null,
         });

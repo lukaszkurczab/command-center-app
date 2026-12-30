@@ -466,4 +466,19 @@ ALTER TABLE agent_runs ADD COLUMN deleted_at INTEGER;
 ALTER TABLE ollama_jobs ADD COLUMN deleted_at INTEGER;
 `,
   },
+  {
+    version: 14,
+    name: "reminders",
+    sql: `
+ALTER TABLE schedule_blocks ADD COLUMN reminder INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE schedule_blocks ADD COLUMN done_at INTEGER;
+ALTER TABLE schedule_blocks ADD COLUMN notified_at INTEGER;
+`,
+  },
+  {
+    version: 15,
+    name: "parallel_runs",
+    // Several tasks work at once (ADR-109). The worker keeps their number, and the instance lock keeps the worker the only one.
+    sql: "DROP INDEX idx_agent_runs_one_active;",
+  },
 ];

@@ -1,3 +1,4 @@
+import { tr } from "@command-center/contracts";
 import type { PolicyOutcome } from "@command-center/core";
 
 type Rules = NonNullable<PolicyOutcome["rules"]>;
@@ -60,7 +61,7 @@ export function shellRules(command: string, plain: (part: string) => boolean): R
         if (first === "run" && !word.test(second)) return [];
       }
     }
-    rules.set(`sh:${key}`, `polecenie „${key}”`);
+    rules.set(`sh:${key}`, tr(`polecenie „${key}”`, `the “${key}” command`));
   }
   return [...rules].map(([key, label]) => ({ key, label }));
 }

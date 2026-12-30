@@ -23,9 +23,12 @@ test("the state is behind the code only when commits are more than three days ne
 });
 
 test("the owner's list is read item by item, and a missing section differs from an empty one", () => {
-  const page = "# X\n## Czeka na właściciela\n1. Wybrać dostawcę kont, zob. [[Plan kont|plan]]\n   szczegóły pod spodem\n- Zgoda na publikację\n## Stan — 2026-12-23\n- to nie czeka";
+  const page = "# X\n## Czeka na właściciela\n1. Wybrać dostawcę kont, zob. [[Plan kont|plan]]\n   szczegóły pod spodem\n- Zgoda na publikację\n- ~~Licencja~~ Rozstrzygnięte 24.12.2026.\n## Stan — 2026-12-23\n- to nie czeka";
   assert.deepEqual(waitingSection(page), ["Wybrać dostawcę kont, zob. plan", "Zgoda na publikację"]);
   assert.deepEqual(waitingSection("## Czeka na właściciela\nNic.\n"), []);
+  assert.deepEqual(waitingSection("## Czeka na właściciela\n- Nic. Sprawa kodu zamknięta 26.12.2026.\n- Nic nie czeka.\n- Brak zapisanych spraw do decyzji.\n- [x] Nazwa\n"), []);
+  const open = ["Brak zgody na publikację", "Brak sprawdzonej kopii", "Nic nie działa po aktualizacji: cofnąć?", "Nicea czy Rzym?"]; // these only sound like "nothing waits"
+  assert.deepEqual(waitingSection(`## Czeka na właściciela\n${open.map((o) => `- ${o}`).join("\n")}`), open);
   assert.equal(waitingSection("# X\n## Stan — 2026-12-23\nok"), null);
 });
 

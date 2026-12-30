@@ -1,18 +1,17 @@
 import { z } from "zod";
-import { attemptResultSchema, learningViewSchema, maxCodeChars, testReportSchema } from "./learning.ts";
+import { attemptResultSchema, learningProgressSchema, learningViewSchema, maxCodeChars, testReportSchema } from "./learning.ts";
 import { blockInputSchema, calendarRangeSchema, calendarStateSchema, timeBlockSchema } from "./calendar.ts";
 import {
-  approvalSchema, claudeModelSchema, claudeStatusSchema, diffSchema, integrationSchema, pushResultSchema, runDetailSchema, runSummarySchema, submitRunSchema, usageRowSchema, runContextSchema, screenshotSchema, previewDeviceSchema, previewFrameSchema, previewInputSchema, previewSourceSchema,
+  branchNameSchema, maxPastedBytes, pastedImageTypes,
+  approvalSchema, claudeModelSchema, claudeStatusSchema, diffSchema, integrationSchema, pushResultSchema, runDetailSchema, runSummarySchema, submitRunSchema, taskResultSchema, usageRowSchema, usageDaySchema, runContextSchema, screenshotSchema, previewDeviceSchema, previewFrameSchema, previewInputSchema, previewSourceSchema,
 } from "./claude.ts";
 import { connectorSchema, saveStageSchema, trialSchema, tryStageSchema, workflowStateSchema } from "./workflow.ts";
 import { errorCodeSchema } from "./errors.ts";
 import { flowFilesSchema } from "./flows.ts";
-import {
-  helperTaskSchema, jobDetailSchema, jobSummarySchema, localModelStatusSchema, routingDecisionSchema, modelStatsSchema,
-  submitJobSchema, workProviders,
-} from "./helper.ts";
-import { agendaSchema, automationSchema, scheduleSchema, noteFileSchema, noteRefSchema, noteSchema, planStatusSchema } from "./knowledge.ts";
-import { projectGithubSchema, projectSchema, projectsGithubSchema } from "./projects.ts";
+import { agendaSchema, automationSchema, claudeSessionDetailSchema, claudeSessionRefSchema, scheduleSchema, noteAnswerSchema, noteFileSchema, noteRefSchema, noteSchema, planStatusSchema } from "./knowledge.ts";
+import { projectBuildsSchema, projectGithubSchema, projectSchema, projectsGithubSchema } from "./projects.ts";
+import { analyticsDaysSchema, analyticsOriginSchema, analyticsReportSchema } from "./analytics.ts";
+import { mailboxSchema, mailDraftSchema, mailFileOutcomeSchema, mailFolderSchema, mailMessageSchema, mailPageSchema } from "./mail.ts";
 import { backupSchema, repositorySchema, runtimeStatusSchema, settingsSchema } from "./models.ts";
 
 const none = z.object({}).strict();
@@ -20,6 +19,9 @@ const id = z.string().min(1).max(64);
 const path = z.string().min(1).max(4096);
 const taskId = z.string().regex(/^[\w-]{1,64}$/);
 const code = z.string().max(maxCodeChars);
+const project = z.string().min(1).max(200);
+const folder = z.string().min(1).max(500);
+const uid = z.number().int().positive();
 
 /** The only API between the UI, the host and the runtime. */
 export const rpcMethods = {
@@ -49,15 +51,49 @@ export const rpcMethods = {
   /** Goes to GitHub through `gh`, so it is apart from the local read above. */
   "projects.github": { params: z.strictObject({ name: z.string().min(1).max(200) }), result: projectGithubSchema },
   /** Opens a page of github.com in the browser; no other address. */
+  "projects.builds": { params: z.strictObject({ name: z.string().min(1).max(200) }), result: projectBuildsSchema },
   "projects.openGithub": { params: z.strictObject({ url: z.string().max(500).regex(/^https:\/\/github\.com\/[\w./#-]*$/) }), result: none },
+
+  /**
+   * A project's mailbox (ADR-101). The password never travels here: the window gives it to the host, which keeps it in the Keychain
+   * and hands it to the runtime alone. `connect` logs in first and stores the mailbox only when the server accepts.
+   */
+  "mail.connect": { params: z.strictObject({ project, mailbox: mailboxSchema }), result: none },
+  "mail.disconnect": { params: z.strictObject({ project }), result: none },
+  "mail.folders": { params: z.strictObject({ project }), result: z.array(mailFolderSchema) },
+  /** The newest messages first; `before` asks for the page older than that message. */
+  "mail.list": { params: z.strictObject({ project, folder, before: uid.optional() }), result: mailPageSchema },
+  /** Reading marks the message as read. */
+  "mail.read": { params: z.strictObject({ project, folder, uid }), result: mailMessageSchema },
+  /** Fetches one attachment, checks it for malware and opens it only when clean. The same call again waits for the same check. */
+  "mail.openFile": { params: z.strictObject({ project, folder, uid, index: z.number().int().nonnegative() }), result: mailFileOutcomeSchema },
+  "mail.flag": { params: z.strictObject({ project, folder, uid, seen: z.boolean() }), result: none },
+  /** To another folder of the same mailbox, the trash among them. Nothing is deleted for good. */
+  "mail.move": { params: z.strictObject({ project, folder, uid, to: folder }), result: none },
+  /** An outward action, only on the owner's click, and never repeated on its own: a second try could send twice. */
+  "mail.send": { params: z.strictObject({ project, draft: mailDraftSchema }), result: none },
+  /**
+   * A project's visits from its own counter, read only (ADR-102). The key travels like a mailbox's password: window, host, Keychain,
+   * runtime. `connect` reads one report first and stores the counter only when it answers.
+   */
+  "analytics.connect": { params: z.strictObject({ project, origin: analyticsOriginSchema }), result: none },
+  "analytics.disconnect": { params: z.strictObject({ project }), result: none },
+  "analytics.report": { params: z.strictObject({ project, days: analyticsDaysSchema }), result: analyticsReportSchema },
+  /** Host only: its answer to `host.secret`; null when the Keychain has no such secret. A service account's key is about 2,400 characters. */
+  "runtime.secret": { params: z.strictObject({ id, value: z.string().max(8000).nullable() }), result: none },
 
   /** The background read of GitHub for all projects; `refresh` asks now. */
   "github.overview": { params: z.strictObject({ refresh: z.boolean().optional() }), result: z.object({ readAt: z.number().nullable(), projects: projectsGithubSchema }) },
   /** The end of a failed CI run's log. It is text from outside: data, never instructions. */
   "github.failedLog": { params: z.strictObject({ project: z.string().max(200), repo: z.string().max(200), runId: z.number().int() }), result: z.object({ log: z.string() }) },
   /** Outward actions, only on the owner's click: run the failed jobs again, or merge a pull request at the commit shown. */
+  /** Pushes the repository's stage branch and opens its pull request; the owner's click is what says the stage is ready. */
+  "github.openStagePr": { params: z.strictObject({ path: z.string().max(500) }), result: z.object({ url: z.string() }) },
   "github.rerun": { params: z.strictObject({ project: z.string().max(200), repo: z.string().max(200), runId: z.number().int() }), result: none },
   "github.merge": { params: z.strictObject({ project: z.string().max(200), repo: z.string().max(200), number: z.number().int(), headSha: z.string().regex(/^[0-9a-f]{40}$/) }), result: none },
+  /** Claude sessions outside this app, read from the files Claude Code keeps on this Mac. Nothing is written there. */
+  "sessions.list": { params: none, result: z.array(claudeSessionRefSchema) },
+  "sessions.read": { params: z.strictObject({ id: z.string().max(400) }), result: claudeSessionDetailSchema },
   /** The owner's scheduled Claude tasks, read from their files. When they run is kept by the Claude app. */
   "automations.list": { params: none, result: z.array(automationSchema) },
   "automations.save": { params: z.strictObject({ id: z.string().regex(/^[a-z0-9][a-z0-9-]{0,80}$/), prompt: z.string().trim().min(1).max(100_000) }), result: none },
@@ -66,6 +102,8 @@ export const rpcMethods = {
   "notes.vaults": { params: none, result: z.array(z.string()) },
   /** `meaning`: a question no note holds word for word is also ranked by the local embedding model. */
   "notes.search": { params: z.strictObject({ query: z.string().max(200), vault: z.string().max(200).optional(), limit: z.number().int().min(1).max(500).optional(), meaning: z.boolean().optional() }), result: z.array(noteRefSchema) },
+  /** Claude answers from the sections closest to the question; they go to the model, so only on the owner's click. */
+  "notes.ask": { params: z.strictObject({ question: z.string().trim().min(1).max(200), vault: z.string().max(200).optional() }), result: noteAnswerSchema },
   "notes.meaning": { params: none, result: z.object({ indexed: z.number().int(), total: z.number().int(), state: z.enum(["idle", "working", "off"]) }) },
   /** `path` is relative to the vaults folder; anything that leads outside it is refused. */
   "notes.read": { params: z.strictObject({ path }), result: noteSchema },
@@ -81,12 +119,13 @@ export const rpcMethods = {
   /** Moves the note to the vault's `.trash`; nothing is erased. */
   "notes.delete": { params: z.strictObject({ path, hash: z.string().max(64) }), result: none },
   "notes.setStatus": { params: z.strictObject({ path, status: planStatusSchema }), result: none },
-  /** The local model's proposal for a fragment. Writes nothing. */
-  "notes.assist": { params: z.strictObject({ instruction: z.string().trim().min(1).max(1_000), text: z.string().max(6_000) }), result: z.object({ text: z.string() }) },
 
   "calendar.range": { params: z.strictObject({ from: z.number().int(), to: z.number().int() }), result: calendarRangeSchema },
   "calendar.saveBlock": { params: blockInputSchema, result: timeBlockSchema },
   "calendar.deleteBlock": { params: z.strictObject({ id }), result: none },
+  /** Every reminder not ticked off yet, however far ahead or overdue. */
+  "calendar.reminders": { params: none, result: z.array(timeBlockSchema) },
+  "calendar.setReminderDone": { params: z.strictObject({ id, done: z.boolean() }), result: timeBlockSchema },
   /** Writing to the system calendar happens only through these, on the owner's click. */
   "calendar.publish": { params: z.strictObject({ id, calendarId: z.string().min(1).max(1_024) }), result: timeBlockSchema },
   "calendar.unpublish": { params: z.strictObject({ id }), result: timeBlockSchema },
@@ -95,8 +134,6 @@ export const rpcMethods = {
   "calendar.sync": { params: none, result: calendarStateSchema },
   /** Asks macOS for access to the calendar; the system shows the question the first time. */
   "calendar.connect": { params: none, result: calendarStateSchema },
-  /** The local model's proposal for the free time of a day. Writes nothing. */
-  "calendar.suggest": { params: z.strictObject({ from: z.number().int(), to: z.number().int(), wish: z.string().max(1_000) }), result: z.array(z.object({ title: z.string(), category: z.enum(["private", "work"]), startAt: z.number(), endAt: z.number() })) },
 
   /** Reads aloud on this Mac; `speech.ended` with the same id follows. A new text stops the old one. */
   "speech.speak": { params: z.strictObject({ id: z.string().min(1).max(64), text: z.string().min(1).max(100_000) }), result: none },
@@ -117,26 +154,8 @@ export const rpcMethods = {
   /** Recovery only: moves the damaged database aside and starts with an empty one. */
   "database.startFresh": { params: none, result: runtimeStatusSchema },
 
-  "ollama.status": { params: none, result: localModelStatusSchema },
-  "ollama.check": { params: none, result: localModelStatusSchema },
-
-  /** What the router would decide, so the owner sees it before submitting. */
-  "router.preview": { params: z.strictObject({ task: helperTaskSchema }), result: routingDecisionSchema },
-
-  "jobs.submit": { params: submitJobSchema, result: jobSummarySchema },
-  "jobs.list": { params: none, result: z.array(jobSummarySchema) },
-  "jobs.get": { params: z.strictObject({ id }), result: jobDetailSchema },
-  "jobs.reroute": { params: z.strictObject({ id, provider: z.enum(workProviders) }), result: jobSummarySchema },
-  "jobs.cancel": { params: z.strictObject({ id }), result: jobSummarySchema },
-  /** Continue without the summary. Only `summarize_context` can be skipped. */
-  "jobs.skip": { params: z.strictObject({ id }), result: jobSummarySchema },
-  "jobs.retry": { params: z.strictObject({ id }), result: jobSummarySchema },
-  "jobs.dismissEscalation": { params: z.strictObject({ id }), result: jobSummarySchema },
-  /** Removes the task and its content for good. Only on the owner's confirmed click. */
-  "jobs.delete": { params: z.strictObject({ id }), result: none },
-
-  "ollama.stats": { params: none, result: modelStatsSchema },
-
+  /** Keeps a picture pasted into a message (base64) and gives the path to name in it. */
+  "images.save": { params: z.strictObject({ image: z.string().min(1).max(Math.ceil(maxPastedBytes / 3) * 4), type: z.enum(pastedImageTypes) }), result: z.object({ path: z.string() }) },
   "runs.submit": { params: submitRunSchema, result: runSummarySchema },
   "runs.list": { params: none, result: z.array(runSummarySchema) },
   "runs.get": { params: z.strictObject({ id }), result: runDetailSchema },
@@ -156,6 +175,17 @@ export const rpcMethods = {
   /** Commits what the run changed in the vault, those files only. */
   "runs.commitVault": { params: z.strictObject({ id }), result: none },
   /** The task under way goes on to its end; no other starts after it. */
+  /** Local branches a new run can go to. */
+  "repositories.branches": { params: z.strictObject({ repositoryId: id, project: z.string().min(1).max(120).optional() }), result: z.array(z.string()) },
+  "runs.branches": { params: z.strictObject({ id }), result: z.array(z.string()) },
+  /** Null goes back to the usual branch. */
+  "runs.setTarget": { params: z.strictObject({ id, branch: branchNameSchema.nullable() }), result: runSummarySchema },
+  /** The owner's yes to the current stage of design work: the next one starts at once. */
+  "runs.approveStage": { params: z.strictObject({ id }), result: runSummarySchema },
+  /** The owner has checked by hand one of the points only they can check. */
+  "runs.ownerChecked": { params: z.strictObject({ id, item: z.string().max(700) }), result: runSummarySchema },
+  /** The owner leaves the last question unanswered: the run counts as finished. */
+  "runs.closeQuestion": { params: z.strictObject({ id }), result: runSummarySchema },
   "runs.endSeries": { params: z.strictObject({ id }), result: runSummarySchema },
   "runs.interrupt": { params: z.strictObject({ id }), result: runSummarySchema },
   "runs.cancel": { params: z.strictObject({ id }), result: runSummarySchema },
@@ -176,6 +206,12 @@ export const rpcMethods = {
   /** Removes the run for good: conversation, copy of the files and branch. Usage numbers stay. Only on the owner's confirmed click. */
   "runs.delete": { params: z.strictObject({ id }), result: none },
   "runs.screenshots": { params: z.strictObject({ id }), result: z.array(screenshotSchema) },
+  /** What the agent handed over with `show_result`, newest first. */
+  "runs.results": { params: z.strictObject({ id }), result: z.array(taskResultSchema) },
+  /** One piece of such a file in base64; `next` is where the following piece starts, null after the last. */
+  "runs.result": { params: z.strictObject({ id, at: z.number().int(), offset: z.number().int().min(0) }), result: z.object({ data: z.string(), next: z.number().int().nullable() }) },
+  /** Copies such a file to the owner's Downloads folder, under a name not taken there. */
+  "runs.saveResult": { params: z.strictObject({ id, at: z.number().int() }), result: z.object({ path: z.string() }) },
   /** The newest picture of the simulator or the browser the agent uses. Asking keeps the preview running. */
   "preview.frame": { params: z.strictObject({ source: previewSourceSchema, after: z.number().int() }), result: previewFrameSchema },
   "preview.input": { params: z.strictObject({ source: previewSourceSchema, input: previewInputSchema }), result: none },
@@ -183,15 +219,15 @@ export const rpcMethods = {
   /** Starts a simulator and makes it the one in use; it does not wait for the start to finish. */
   "preview.select": { params: z.strictObject({ udid: z.uuid() }), result: none },
   "runs.context": { params: z.strictObject({ id }), result: runContextSchema },
-  "system.resources": { params: none, result: z.object({ freePercent: z.number().nullable(), models: z.array(z.string()) }) },
-  /** Frees the memory the local model holds; it loads again with the next task. */
-  "ollama.unload": { params: none, result: none },
+  "system.resources": { params: none, result: z.object({ freePercent: z.number().nullable() }) },
   "usage.summary": { params: none, result: z.array(usageRowSchema) },
+  "usage.daily": { params: none, result: z.array(usageDaySchema) },
   /** Ends a limit pause early, for example after the owner bought more usage. */
   "claude.resumeQueue": { params: none, result: claudeStatusSchema },
 
   /** The one problem to solve now (ADR-067); `skip` asks for another. */
   "learning.next": { params: z.strictObject({ skip: z.array(taskId).max(100).optional() }), result: learningViewSchema },
+  "learning.progress": { params: none, result: learningProgressSchema },
   "learning.draft": { params: z.strictObject({ id: taskId, code }), result: none },
   /** Runs in an isolated interpreter in its own process (ADR-068). */
   "learning.run": { params: z.strictObject({ id: taskId, code }), result: testReportSchema },
@@ -210,14 +246,14 @@ export const rpcNotifications = {
   "runtime.statusChanged": runtimeStatusSchema,
   /** A macOS notification for the host to show; it never reaches the window. */
   "owner.notify": z.object({ title: z.string(), body: z.string() }),
+  /** The runtime asks the host for a secret from the Keychain; the host answers with `runtime.secret`. It never reaches the window. */
+  "host.secret": z.object({ id: z.string(), name: z.string() }),
   "calendar.changed": z.object({}),
   "speech.ended": z.object({ id: z.string() }),
   "github.changed": z.object({}),
-  "jobs.changed": z.object({ id: z.string() }),
   "runs.changed": z.object({ id: z.string() }),
   "approvals.changed": z.object({}),
   "claude.statusChanged": claudeStatusSchema,
-  "ollama.statusChanged": localModelStatusSchema,
   /** The runtime cannot start and a restart would not help. The host stops restarting. */
   "runtime.fatal": z.object({ code: errorCodeSchema, message: z.string() }),
   /** The host needs child process groups to clean up after a runtime that died or hangs. */

@@ -1,3 +1,4 @@
+import { tr } from "@command-center/contracts";
 import type { PreviewDevice, PreviewInput, PreviewSource, RpcResult } from "@command-center/contracts";
 import { type KeyboardEvent, type PointerEvent, useCallback, useEffect, useRef, useState } from "react";
 import { call } from "./api.ts";
@@ -20,8 +21,10 @@ const part = (value: number) => Math.min(1, Math.max(0, value));
 export function LivePreview({ source }: { source: PreviewSource }) {
   const root = useRef<HTMLDivElement>(null);
   const [picture, setPicture] = useState<{ image: string; url: string | null } | null>(null);
-  const [note, setNote] = useState<string | null>("Wczytuję…");
+  const [note, setNote] = useState<string | null>(tr("Wczytuję…", "Loading…"));
   const [error, setError] = useState<string | null>(null);
+  /** Width to height of the picture, so that it can fill the panel without being stretched. */
+  const [ratio, setRatio] = useState(1);
   const [devices, setDevices] = useState<PreviewDevice[]>([]);
   const [address, setAddress] = useState("");
   const [phone, setPhone] = useState(false);
@@ -35,7 +38,7 @@ export function LivePreview({ source }: { source: PreviewSource }) {
     let live = true;
     let after = -1;
     setPicture(null);
-    setNote("Wczytuję…");
+    setNote(tr("Wczytuję…", "Loading…"));
     setError(null);
     void (async () => {
       while (live) {
@@ -125,32 +128,33 @@ export function LivePreview({ source }: { source: PreviewSource }) {
       {source === "ios" && (
         <div className="live-bar">
           <select
-            aria-label="Urządzenie" value={selected?.udid ?? ""}
+            aria-label={tr("Urządzenie", "Device")} value={selected?.udid ?? ""}
             onChange={(event) => { void call("preview.select", { udid: event.target.value }).then(list, (e) => setError(errorText(e))); }}
           >
-            {!selected && <option value="" disabled>Wybierz urządzenie</option>}
-            {devices.map((d) => <option key={d.udid} value={d.udid}>{d.name}, {d.system}{d.booted ? " (włączony)" : ""}</option>)}
+            {!selected && <option value="" disabled>{tr("Wybierz urządzenie", "Choose a device")}</option>}
+            {devices.map((d) => <option key={d.udid} value={d.udid}>{d.name}, {d.system}{d.booted ? tr(" (włączony)", " (on)") : ""}</option>)}
           </select>
-          <button type="button" className="icon-only" aria-label="Ekran główny" title="Ekran główny" disabled={!selected?.booted} onClick={() => send({ kind: "home" })}><Icon name="home" /></button>
-          <button type="button" className="icon-only" aria-label="Otwórz link" title="Otwórz link" aria-pressed={linking} disabled={!selected?.booted} onClick={() => setLinking(!linking)}><Icon name="link" /></button>
+          <button type="button" className="icon-only" aria-label={tr("Ekran główny", "Home screen")} title={tr("Ekran główny", "Home screen")} disabled={!selected?.booted} onClick={() => send({ kind: "home" })}><Icon name="home" /></button>
+          <button type="button" className="icon-only" aria-label={tr("Otwórz link", "Open link")} title={tr("Otwórz link", "Open link")} aria-pressed={linking} disabled={!selected?.booted} onClick={() => setLinking(!linking)}><Icon name="link" /></button>
         </div>
       )}
       {/* On a phone a link is opened now and then, so its field shows on request; in the browser the address is the main control. */}
       {(source === "browser" || linking) && (
         <form className="live-bar" onSubmit={(event) => { event.preventDefault(); if (address.trim() === "") return; send({ kind: "open", url: address.trim(), phone }); setLinking(false); }}>
           <input
-            aria-label={source === "ios" ? "Link do otwarcia" : "Adres strony"} value={address} onChange={(event) => setAddress(event.target.value)} autoFocus={source === "ios"}
-            placeholder={source === "ios" ? "Link, np. exp://…" : picture?.url ?? "localhost:5173"}
+            aria-label={source === "ios" ? tr("Link do otwarcia", "Link to open") : tr("Adres strony", "Page address")} value={address} onChange={(event) => setAddress(event.target.value)} autoFocus={source === "ios"}
+            placeholder={source === "ios" ? tr("Link, np. exp://…", "Link, e.g. exp://…") : picture?.url ?? "localhost:5173"}
           />
-          {source === "browser" && <label><input type="checkbox" checked={phone} onChange={(event) => setPhone(event.target.checked)} />Telefon</label>}
+          {source === "browser" && <label><input type="checkbox" checked={phone} onChange={(event) => setPhone(event.target.checked)} />{tr("Telefon", "Phone")}</label>}
         </form>
       )}
       {error && <p className="error" role="alert">{error}</p>}
       {note && <p className="hint" role="status">{note}</p>}
       {picture && (
-        <div className="live-stage" tabIndex={0} onKeyDown={type} aria-label="Podgląd na żywo: kliknij, przeciągnij albo pisz">
+        <div className="live-stage" tabIndex={0} onKeyDown={type} aria-label={tr("Podgląd na żywo: kliknij, przeciągnij albo pisz", "Live preview: click, drag or type")}>
           <img
-            alt={source === "ios" ? "Ekran symulatora" : "Strona w przeglądarce"} src={`data:image/jpeg;base64,${picture.image}`} draggable={false}
+            alt={source === "ios" ? tr("Ekran symulatora", "Simulator screen") : tr("Strona w przeglądarce", "Page in the browser")} src={`data:image/jpeg;base64,${picture.image}`} draggable={false}
+            style={{ width: `min(100cqw, ${ratio * 100}cqh)` }} onLoad={(event) => setRatio(event.currentTarget.naturalWidth / event.currentTarget.naturalHeight)}
             onPointerDown={down} onPointerUp={up}
             onWheel={source === "browser" ? (event) => {
               const box = event.currentTarget.getBoundingClientRect();

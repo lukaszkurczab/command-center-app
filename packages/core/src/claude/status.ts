@@ -1,4 +1,5 @@
-import type { ClaudeStatus, UsageRow } from "@command-center/contracts";
+import { tr } from "@command-center/contracts";
+import type { ClaudeStatus, UsageDay, UsageRow } from "@command-center/contracts";
 import type { Preflight, QuotaSnapshot, Services } from "../ports.ts";
 
 const source = { type: "system", id: "runtime" } as const;
@@ -52,12 +53,16 @@ export class ClaudeStatusService {
     if (quota && (quota.fiveHour || quota.sevenDay)) {
       this.#services.uow.run((tx) => tx.quota.insert(this.#services.ids.next(), quota));
       this.#quotaError = null;
-    } else this.#quotaError = "Claude Code nie podał limitu";
+    } else this.#quotaError = tr("Claude Code nie podał limitu", "Claude Code did not report the limit");
     this.onChange();
   }
 
   usage(): UsageRow[] {
     return this.#services.uow.run((tx) => tx.runUsage.summary(this.#services.clock.now() - sevenDaysMs));
+  }
+
+  usageByDay(): UsageDay[] {
+    return this.#services.uow.run((tx) => tx.runUsage.daily(this.#services.clock.now() - sevenDaysMs));
   }
 
   status(): ClaudeStatus {

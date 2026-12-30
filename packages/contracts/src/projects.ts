@@ -52,6 +52,17 @@ export const projectGithubSchema = z.array(z.object({
   ci: z.array(z.object({ workflow: z.string(), url: z.string(), status: z.enum(["ok", "failed", "running"]), sha: z.string(), runId: z.number().int(), createdAt: z.number().int() })),
 }));
 export type ProjectGithub = z.infer<typeof projectGithubSchema>;
+/** The newest build of the project's mobile app for every platform and profile, read with the owner's `eas`. */
+export const projectBuildsSchema = z.object({
+  problem: z.string().nullable(),
+  builds: z.array(z.object({
+    platform: z.enum(["ios", "android"]), profile: z.string(), store: z.boolean(), version: z.string(),
+    status: z.enum(["ok", "failed", "running"]), createdAt: z.number().int(),
+    /** After this Expo deletes the file. */
+    expiresAt: z.number().int().nullable(),
+  })),
+});
+export type ProjectBuilds = z.infer<typeof projectBuildsSchema>;
 /** Every project's GitHub state from the last read in the background. */
 export const projectsGithubSchema = z.array(z.object({ name: z.string(), repos: projectGithubSchema }));
 export type ProjectsGithub = z.infer<typeof projectsGithubSchema>;

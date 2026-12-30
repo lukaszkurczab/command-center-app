@@ -1,4 +1,6 @@
 #!/bin/sh
 # The only gate this repo has: nothing reaches origin without the full check.
 # Skip once with: git push --no-verify
+# In a linked worktree Git hands the hook its GIT_DIR; the tests' git commands in temporary folders then act on this repository.
+unset $(git rev-parse --local-env-vars)
 exec pnpm check

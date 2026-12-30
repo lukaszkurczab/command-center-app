@@ -1,4 +1,4 @@
-import type { Grade } from "@command-center/contracts";
+import type { Grade, LearningProgress } from "@command-center/contracts";
 
 export interface TaskMeta { id: string; topic: string; difficulty: "easy" | "medium" | "hard"; prerequisites: string[] }
 export interface PastAttempt { task: string; at: number; grade: Grade }
@@ -49,4 +49,19 @@ export function nextTask<T extends TaskMeta>(tasks: readonly T[], history: reado
   if (fresh[0]) return { task: fresh[0], upcoming: null };
   const coming = open.map((t) => reviewOn(of(t.id))).filter((on): on is string => on !== null).sort();
   return { task: null, upcoming: coming[0] ?? null };
+}
+
+/** A task counts as solved by how its last attempt went; a review past its day is still listed, on that day. */
+export function progress(tasks: readonly TaskMeta[], history: readonly PastAttempt[]): LearningProgress {
+  const attempts = [...history].sort((a, b) => a.at - b.at);
+  const topics = new Map<string, LearningProgress["topics"][number]["tasks"]>();
+  const reviews: string[] = [];
+  for (const task of tasks) {
+    const own = attempts.filter((a) => a.task === task.id);
+    const last = own.at(-1)?.grade;
+    topics.set(task.topic, [...(topics.get(task.topic) ?? []), !last ? "new" : last === "solo" || last === "little_help" ? "solved" : "tried"]);
+    const on = reviewOn(own);
+    if (on) reviews.push(on);
+  }
+  return { topics: [...topics].map(([topic, marks]) => ({ topic, tasks: marks })), reviews: reviews.sort() };
 }

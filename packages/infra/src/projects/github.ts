@@ -1,3 +1,4 @@
+import { tr } from "@command-center/contracts";
 import type { ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
@@ -29,10 +30,10 @@ export const pullRequests = (list: PullRequest[]): Repo["prs"] =>
 
 /** Why a pull request must not be merged from here; null when it may. */
 export function mergeBlocker(pr: { headRefOid?: string | undefined; isDraft: boolean; statusCheckRollup: Check[] | null }, seenSha: string): string | null {
-  if (pr.headRefOid !== seenSha) return "Gałąź PR zmieniła się od ostatniego odczytu. Odśwież i sprawdź jeszcze raz.";
-  if (pr.isDraft) return "PR jest szkicem.";
+  if (pr.headRefOid !== seenSha) return tr("Gałąź PR zmieniła się od ostatniego odczytu. Odśwież i sprawdź jeszcze raz.", "The PR branch has changed since the last reading. Refresh and check again.");
+  if (pr.isDraft) return tr("PR jest szkicem.", "The PR is a draft.");
   const checks = checkState(pr.statusCheckRollup ?? []);
-  return checks === "failed" || checks === "running" ? "Sprawdzenia PR nie przeszły albo jeszcze trwają." : null;
+  return checks === "failed" || checks === "running" ? tr("Sprawdzenia PR nie przeszły albo jeszcze trwają.", "The PR checks failed or are still running.") : null;
 }
 
 /** The list is newest first, so the first run of every workflow is its latest. Cancelled and skipped runs say nothing. */
@@ -51,15 +52,21 @@ export class GithubReader {
   readonly #children: ChildProcesses;
   /** The last good answer per repository, so a failed read can still show it, marked as old. */
   readonly #last = new Map<string, Pick<Repo, "prs" | "ci" | "fetchedAt">>();
-  constructor(children: ChildProcesses) {
+  readonly #paths: readonly string[];
+  constructor(children: ChildProcesses, paths: readonly string[] = ["/opt/homebrew/bin/gh", "/usr/local/bin/gh"]) {
     this.#children = children;
+    this.#paths = paths;
+  }
+
+  #command(): string | undefined {
+    return this.#paths.find((path) => existsSync(path));
   }
 
   async read(repos: readonly { name: string; path: string }[]): Promise<ProjectGithub> {
-    const command = ["/opt/homebrew/bin/gh", "/usr/local/bin/gh"].find((path) => existsSync(path));
+    const command = this.#command();
     return Promise.all(repos.map(async (repo): Promise<Repo> => {
       const failed = (problem: string): Repo => ({ name: repo.name, prs: [], ci: [], fetchedAt: null, ...this.#last.get(repo.path), problem });
-      if (!command) return failed("Nie znalazłem programu gh.");
+      if (!command) return failed(tr("Nie znalazłem programu gh.", "The gh program was not found."));
       try {
         const gh = async <T>(...args: string[]) => JSON.parse(await this.#run(command, repo.path, args)) as T;
         const { defaultBranchRef } = await gh<{ defaultBranchRef: { name: string } }>("repo", "view", "--json", "defaultBranchRef");
@@ -86,23 +93,36 @@ export class GithubReader {
   }
 
   /** Refused when a check failed or the branch moved since the owner looked. */
-  async merge(path: string, number: number, headSha: string): Promise<void> {
+  async merge(path: string, pullRequest: number | string, headSha: string): Promise<void> {
     const gh = this.#gh();
-    const pr = JSON.parse(await this.#run(gh, path, ["pr", "view", String(number), "--json", "headRefOid,statusCheckRollup,isDraft"])) as PullRequest;
+    const pr = JSON.parse(await this.#run(gh, path, ["pr", "view", String(pullRequest), "--json", "headRefOid,statusCheckRollup,isDraft"])) as PullRequest;
     const blocker = mergeBlocker(pr, headSha);
     if (blocker) throw new Error(blocker);
-    await this.#run(gh, path, ["pr", "merge", String(number), "--merge", "--match-head-commit", headSha]);
+    await this.#run(gh, path, ["pr", "merge", String(pullRequest), "--merge", "--match-head-commit", headSha]);
+  }
+
+  async checks(path: string, url: string): Promise<Repo["prs"][number]["checks"]> {
+    const { statusCheckRollup } = JSON.parse(await this.#run(this.#gh(), path, ["pr", "view", url, "--json", "statusCheckRollup"])) as PullRequest;
+    return checkState(statusCheckRollup ?? []);
+  }
+
+  /** Opens the pull request of a pushed branch, or returns the one already open. Never merges it. Without a title, GitHub takes it from the commits. */
+  async openPr(path: string, head: string, base: string | null, title?: string): Promise<string> {
+    const gh = this.#gh();
+    const open = await this.#run(gh, path, ["pr", "view", head, "--json", "url,state"]).then((out) => JSON.parse(out) as { url: string; state: string }, () => null);
+    if (open?.state === "OPEN") return open.url;
+    return (await this.#run(gh, path, ["pr", "create", "--head", head, ...(base ? ["--base", base] : []), ...(title ? ["--title", title, "--body", ""] : ["--fill"])])).trim();
   }
 
   #gh(): string {
-    const command = ["/opt/homebrew/bin/gh", "/usr/local/bin/gh"].find((file) => existsSync(file));
-    if (!command) throw new Error("Nie znalazłem programu gh.");
+    const command = this.#command();
+    if (!command) throw new Error(tr("Nie znalazłem programu gh.", "The gh program was not found."));
     return command;
   }
 
   /** Null while something still runs or nothing has started; else the workflows that failed. */
   async commitRuns(path: string, commit: string): Promise<{ failed: string[] } | null> {
-    const command = ["/opt/homebrew/bin/gh", "/usr/local/bin/gh"].find((file) => existsSync(file));
+    const command = this.#command();
     if (!command) return null;
     const out = await this.#run(command, path, ["run", "list", "--commit", commit, "--json", "workflowName,url,status,conclusion"]);
     const runs = latestRuns(JSON.parse(out) as WorkflowRun[]);
@@ -123,7 +143,7 @@ export class GithubReader {
         child.once("close", (code) => {
           clearTimeout(timer);
           if (code === 0) resolve(Buffer.concat(out).toString("utf8"));
-          else reject(new Error(Buffer.concat(errors).toString("utf8").trim().slice(0, 200) || "gh nie odpowiedział."));
+          else reject(new Error(Buffer.concat(errors).toString("utf8").trim().slice(0, 200) || tr("gh nie odpowiedział.", "gh did not answer.")));
         });
       };
       this.#children.spawn({ label: "gh", command, args, cwd, env, onStarted }).catch(reject);

@@ -2,7 +2,7 @@
 //   pnpm install:app     build, install, mark the commit with a tag
 //   pnpm rollback:app    swap back to the kept version (run again to swap forward)
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -34,8 +34,7 @@ if (!force && existsSync(db)) {
   if (n > 0) stop(`Claude pracuje teraz nad ${n} zadaniem/zadaniami. Poczekaj, zatrzymaj je albo dodaj --force.`);
 }
 
-const wasRunning = running();
-if (wasRunning) {
+if (running()) {
   spawnSync("/usr/bin/osascript", ["-e", 'tell application id "dev.commandcenter.desktop" to quit']);
   for (let i = 0; i < 40 && running(); i++) spawnSync("/bin/sleep", ["0.5"]);
   if (running()) stop("Aplikacja nie zamknęła się w 20 s. Zamknij ją i spróbuj ponownie.");
@@ -51,6 +50,9 @@ if (rollback) {
   if (existsSync(installed)) copy(installed, previous);
   copy(built, installed);
   const git = (...args: string[]) => spawnSync("git", args, { cwd: root, encoding: "utf8" });
+  // The app reads this to show which commit it runs and how many wait on main.
+  const commit = git("rev-parse", "HEAD").stdout.trim();
+  if (commit) writeFileSync(join(support, "data/installed.json"), JSON.stringify({ commit, root }));
   // A tag on a dirty tree would point at code that is not what got installed.
   if (git("status", "--porcelain").stdout.trim() === "") {
     // Local time ("sv" formats as YYYY-MM-DD HH:MM): the owner reads the tag against their own clock.
@@ -59,4 +61,9 @@ if (rollback) {
     console.log(`Zainstalowane. Commit oznaczony: ${tag}`);
   } else console.log("Zainstalowane. Bez tagu: w repozytorium są niezapisane zmiany.");
 }
-if (wasRunning) spawnSync("/usr/bin/open", [installed]);
+// The install counts only once the app runs: it then lists on Today what to look at in this version.
+spawnSync("/usr/bin/open", [installed]);
+for (let i = 0; i < 20 && !running(); i++) spawnSync("/bin/sleep", ["0.5"]);
+spawnSync("/bin/sleep", ["3"]); // a crash right after the start shows up here
+if (!running()) stop(`Aplikacja nie działa po starcie.${rollback ? "" : " Cofnięcie: pnpm rollback:app"}`);
+console.log("Aplikacja działa. Co sprawdzić na ekranie: Dziś → Do sprawdzenia przez Ciebie.");

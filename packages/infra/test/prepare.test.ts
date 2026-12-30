@@ -120,6 +120,12 @@ test("a run keeps its plan, and the agent's steps replace the draft", (t) => {
   const made = runs.submit({ repositoryId, prompt: "zrób to", plan: { title: "Tytuł", summary: "s", plugins: ["lazy@m"], steps: [{ title: "a", status: "pending" }] } });
   assert.deepEqual([made.title, runs.plugins(made.id)], ["Tytuł", ["lazy@m"]]);
   runs.reportProgress(made.id, [{ title: "b", status: "done" }]);
+  // Usage is counted per local day; a record of no run is not this app's.
+  const day = 86_400_000, noon = new Date(2026, 11, 20, 12).getTime();
+  const turn = { inputTokens: 100, outputTokens: 10, cachedInputTokens: 0, costMicros: 0, durationMs: 1 };
+  uow.run((tx) => [noon, noon + 1, noon + day].forEach((measuredAt) => tx.runUsage.insert({ id: ids.next(), runId: made.id, measuredAt, ...turn })));
+  assert.deepEqual(uow.run((tx) => tx.runUsage.daily(noon)), [{ day: "2026-12-20", tokens: 220 }, { day: "2026-12-21", tokens: 110 }]);
+  assert.deepEqual(uow.run((tx) => tx.runUsage.daily(noon + 2)), [{ day: "2026-12-21", tokens: 110 }]);
   assert.deepEqual(runs.summary(made.id).plan, { summary: "s", plugins: ["lazy@m"], steps: [{ title: "b", status: "done" }] });
 });
 
@@ -200,5 +206,9 @@ test("the task the owner picks names the run and its card reaches the agent", as
   assert.deepEqual([runs.summary(id).status, runs.summary(id).title], ["interrupted", "kontynuuj"]);
   const started = runs.answer(id, " bez zmian w API ", "sonnet", { id: task.id, title: taskTitle(task, defaultStages.title), prompt: task.prompt });
   assert.deepEqual([started.status, started.title, started.plan?.ask, started.plan?.task], ["queued", "Zadanie UI-70: Weak area review", undefined, "UI-70"]);
+  runs.setQuestion(id, "Które punkty?");
+  assert.equal(runs.summary(id).plan?.question, "Które punkty?");
+  runs.setQuestion(id, null); // the owner closes it without an answer
+  assert.equal(runs.summary(id).plan?.question, undefined);
   assert.equal(runs.asked(id), "kontynuuj\n\nZadanie UI-70: Weak area review\n\nOpis.\n\nbez zmian w API");
 });
